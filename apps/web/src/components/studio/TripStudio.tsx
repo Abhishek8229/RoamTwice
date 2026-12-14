@@ -13,6 +13,7 @@ import {
   Wifi,
   WifiOff,
   Luggage,
+  Film,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EngineResult, PlanCommand, ScheduledEvent } from '@roamtwice/domain';
@@ -427,6 +428,12 @@ export function TripStudio({ tripId }: { tripId: string }) {
               className="ml-auto inline-flex h-8 items-center gap-1 rounded-pill bg-white/10 px-3 text-xs font-semibold hover:bg-white/20"
             >
               <Luggage className="size-3.5" /> Travel mode
+            </Link>
+            <Link
+              href={`/trips/${tripId}/memories`}
+              className="inline-flex h-8 items-center gap-1 rounded-pill bg-white/10 px-3 text-xs font-semibold hover:bg-white/20"
+            >
+              <Film className="size-3.5" /> Memories
             </Link>
           </div>
         </div>

@@ -24,7 +24,8 @@ interface Me {
 }
 
 export default function SettingsPage() {
-  const { user } = useRequireUser();
+  const [leaving, setLeaving] = useState(false);
+  const { user } = useRequireUser({ redirect: !leaving });
   const qc = useQueryClient();
   const router = useRouter();
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/api/v1/me'), enabled: !!user });
@@ -310,6 +311,7 @@ export default function SettingsPage() {
                 size="md"
                 variant="ghost"
                 onClick={async () => {
+                  setLeaving(true);
                   await purgeOfflineData();
                   await signOut();
                   router.push('/');
@@ -339,6 +341,7 @@ export default function SettingsPage() {
               variant="danger"
               disabled={confirm !== 'DELETE'}
               onClick={async () => {
+                setLeaving(true);
                 await api('/api/v1/me', { method: 'DELETE', json: { confirm: 'DELETE' } });
                 await purgeOfflineData();
                 router.push('/');

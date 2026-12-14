@@ -492,9 +492,20 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
               <>
                 {' '}
                 · left of your ceiling:{' '}
-                <strong>
-                  {inr(pack.evaluation.myBudget.ceilingMinor - pack.evaluation.myBudget.spentMinor)}
-                </strong>
+                {pack.evaluation.myBudget.ceilingMinor >= pack.evaluation.myBudget.spentMinor ? (
+                  <strong>
+                    {inr(
+                      pack.evaluation.myBudget.ceilingMinor - pack.evaluation.myBudget.spentMinor,
+                    )}
+                  </strong>
+                ) : (
+                  <strong className="text-risk">
+                    over by{' '}
+                    {inr(
+                      pack.evaluation.myBudget.spentMinor - pack.evaluation.myBudget.ceilingMinor,
+                    )}
+                  </strong>
+                )}
               </>
             )}
           </p>

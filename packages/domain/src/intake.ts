@@ -332,7 +332,18 @@ export function interpretPrompt(prompt: string): Interpretation {
     });
 
   let unparsed = text;
-  for (const u of used) unparsed = unparsed.replace(u, ' ');
+  for (const u of used)
+    unparsed = unparsed.replace(new RegExp(u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), ' ');
+  // Keep only leftovers that still carry words (not just punctuation and fillers).
+  if (
+    !/[a-z]{4,}.*[a-z]{4,}/i.test(
+      unparsed.replace(
+        /\b(want|have|must|somewhere|good|everyone|and|the|for|with|we|in|to|a)\b/gi,
+        '',
+      ),
+    )
+  )
+    unparsed = '';
   return {
     partySize,
     origins,

@@ -1,0 +1,23 @@
+{
+  "name": "@roamtwice/story",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Travel Wrapped: recap generation from plan + actuals, and a deterministic frame renderer shared by browser preview and server video rendering.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "lint": "eslint src test",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@roamtwice/domain": "workspace:*",
+    "@roamtwice/simulation": "workspace:*"
+  },
+  "devDependencies": {
+    "@roamtwice/fixtures": "workspace:*",
+    "vitest": "^5.1.2"
+  }
+}

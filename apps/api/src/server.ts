@@ -18,6 +18,7 @@ import { jobRoutes } from './routes/jobs';
 import { discoverRoutes } from './routes/discover';
 import { communityRoutes } from './routes/community';
 import { mediaRoutes } from './routes/media';
+import { recapRoutes } from './routes/recap';
 
 export interface BuildOptions {
   readonly kick: () => void;
@@ -175,6 +176,7 @@ export async function buildServer(
   discoverRoutes(app, deps);
   communityRoutes(app, deps, opts.kick);
   mediaRoutes(app, deps);
+  recapRoutes(app, deps);
 
   return { app, deps };
 }

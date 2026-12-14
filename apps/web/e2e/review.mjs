@@ -70,12 +70,20 @@ const shots = [
   ['settings', '/settings', []],
   ['explore', '/explore', []],
   ['travel', `/trips/${trip.tripId}/travel`, []],
+  ['memories', `/trips/${trip.tripId}/memories`, [['click', 'Create my recap']]],
 ];
 for (const [name, path, actions] of shots) {
   if (only && !only.split(',').includes(name)) continue;
   await page.goto(path, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(name.startsWith('studio') ? 7000 : 2500);
   for (const [kind, arg] of actions) {
+    if (kind === 'click') {
+      await page
+        .getByRole('button', { name: arg })
+        .click()
+        .catch(() => {});
+      await page.waitForTimeout(3000);
+    }
     if (kind === 'tab') {
       if (Number(w) < 768)
         await page

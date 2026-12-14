@@ -7,6 +7,8 @@ import { createDb, type Prisma } from '@roamtwice/db';
 import { major, type PlanDocument, type PrivateInputs } from '@roamtwice/domain';
 import { defaultShocks, runStressAsync, type Shock } from '@roamtwice/simulation';
 import { createDecipheriv } from 'node:crypto';
+import type { Story } from '@roamtwice/story';
+import { renderVideo, s3FromEnv, upload } from './render';
 
 config({ path: resolve(import.meta.dirname, '../../../.env'), quiet: true });
 
@@ -204,10 +206,87 @@ async function purge() {
   return out;
 }
 
+/** F11: asynchronous, cancellable, retryable recap video renders. Heavy work isolated in its own queue. */
+const s3 = s3FromEnv();
+const BUCKET = process.env.S3_BUCKET ?? 'roamtwice-private';
+const render = new Worker(
+  'render',
+  async (job) => {
+    const { recapId } = job.data as { recapId: string };
+    const recap = await db.recap.findUnique({ where: { id: recapId } });
+    if (!recap || recap.renderState === 'cancelled') return { skipped: true };
+    const story = recap.story as unknown as Story;
+    const photoIds = story.slides
+      .filter((s) => s.kind === 'photo' && s.include && s.photoId)
+      .map((s) => s.photoId!);
+    // Only the recap owner's own, validated photos can be rendered.
+    const uploads = await db.upload.findMany({
+      where: {
+        id: { in: photoIds },
+        ownerId: recap.ownerId,
+        status: 'ready',
+        purpose: 'photo',
+        deletedAt: null,
+      },
+    });
+    await db.recap.update({
+      where: { id: recapId },
+      data: { renderState: 'rendering', progress: 0, renderError: null },
+    });
+    try {
+      const out = await renderVideo(
+        { story, photoKeys: Object.fromEntries(uploads.map((u) => [u.id, u.objectKey])) },
+        {
+          s3,
+          bucket: BUCKET,
+          onProgress: async (pct) => {
+            await db.recap.update({ where: { id: recapId }, data: { progress: pct } });
+            publishProgress(recap.tripId, recapId, pct, 'rendering');
+          },
+          isCancelled: async () => (await redis.get(`cancel:render:${recapId}`)) === '1',
+        },
+      );
+      const key = `renders/${recapId}.mp4`;
+      await upload(s3, BUCKET, key, out.bytes);
+      await db.recap.update({
+        where: { id: recapId },
+        data: {
+          renderState: 'ready',
+          progress: 100,
+          renderKey: key,
+          expiresAt: new Date(Date.now() + 30 * 864e5),
+        },
+      });
+      publishProgress(recap.tripId, recapId, 100, 'ready');
+      log.info(
+        { recapId, frames: out.frames, ms: out.ms, bytes: out.bytes.length },
+        'recap rendered',
+      );
+      return { frames: out.frames, ms: out.ms };
+    } catch (err) {
+      const cancelled = (err as Error).message === 'cancelled';
+      const final = cancelled || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      await db.recap.update({
+        where: { id: recapId },
+        data: {
+          renderState: cancelled ? 'cancelled' : final ? 'failed' : 'queued',
+          renderError: cancelled ? null : (err as Error).message.slice(0, 300),
+        },
+      });
+      if (cancelled) return { cancelled: true };
+      throw err;
+    }
+  },
+  {
+    connection,
+    concurrency: Number(process.env.RENDER_MAX_CONCURRENCY ?? 1),
+    lockDuration: 120_000,
+  },
+);
 const opsQueue = new Queue('ops', { connection });
 await opsQueue.upsertJobScheduler('purge-hourly', { every: 3600_000 }, { name: 'purge', data: {} });
 
-for (const w of [simulation, ops]) {
+for (const w of [simulation, ops, render]) {
   w.on('failed', (job, err) =>
     log.warn(
       { queue: w.name, jobId: job?.id, attempts: job?.attemptsMade, err: err.message },
@@ -222,7 +301,7 @@ async function shutdown(signal: string) {
   log.info({ signal }, 'worker shutting down');
   const force = setTimeout(() => process.exit(1), 20_000);
   force.unref();
-  await Promise.allSettled([simulation.close(), ops.close(), opsQueue.close()]);
+  await Promise.allSettled([simulation.close(), ops.close(), render.close(), opsQueue.close()]);
   await Promise.allSettled([redis.quit(), db.$disconnect()]);
   process.exit(0);
 }
