@@ -52,7 +52,7 @@ export function Hud({
         <p className="text-[11px] text-ink-400">{dur(elapsed)} into the trip</p>
       </div>
       {focus && (
-        <div className="min-w-0 max-w-[14rem]">
+        <div className="hidden min-w-0 max-w-[14rem] sm:block">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">
             {followId ? `Following ${focusName}` : focusName}
           </p>
