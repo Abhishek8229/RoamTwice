@@ -1,0 +1,175 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import websocket from '@fastify/websocket';
+import { fromNodeHeaders } from 'better-auth/node';
+import { HttpError } from '@roamtwice/contracts';
+import { randomUUID } from 'node:crypto';
+import { currentUser, type AppDeps } from './context';
+import { httpDuration } from './lib/metrics';
+import { healthRoutes } from './routes/health';
+import { meRoutes } from './routes/me';
+import { tripRoutes } from './routes/trips';
+import { planRoutes } from './routes/plans';
+import { collabRoutes } from './routes/collab';
+import { moneyRoutes } from './routes/money';
+import { travelRoutes } from './routes/travel';
+import { jobRoutes } from './routes/jobs';
+import { discoverRoutes } from './routes/discover';
+import { communityRoutes } from './routes/community';
+import { mediaRoutes } from './routes/media';
+
+export interface BuildOptions {
+  readonly kick: () => void;
+  readonly logger?: boolean | object;
+}
+
+export async function buildServer(
+  make: (log: FastifyInstance['log']) => AppDeps,
+  opts: BuildOptions,
+): Promise<{ app: FastifyInstance; deps: AppDeps }> {
+  const app = Fastify({
+    logger: opts.logger ?? {
+      level: process.env.LOG_LEVEL ?? 'info',
+      redact: {
+        paths: [
+          'req.headers.cookie',
+          'req.headers.authorization',
+          'res.headers["set-cookie"]',
+          '*.password',
+          '*.token',
+          '*.claimToken',
+        ],
+        censor: '[redacted]',
+      },
+    },
+    genReqId: (req) => {
+      const h = req.headers['x-correlation-id'];
+      return typeof h === 'string' && /^[\w-]{8,64}$/.test(h) ? h : randomUUID();
+    },
+    trustProxy: true,
+    bodyLimit: 2 * 1024 * 1024,
+  });
+  const deps = make(app.log);
+
+  await app.register(helmet, {
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: 'same-site' },
+  });
+  await app.register(rateLimit, {
+    global: true,
+    max: 600,
+    timeWindow: '1 minute',
+    redis: deps.redis,
+    nameSpace: 'rl:',
+    keyGenerator: (req) => req.ip,
+    skipOnError: true,
+    errorResponseBuilder: (req, ctx) =>
+      new HttpError(429, 'rate_limited', 'Too many requests. Please wait and retry.', {
+        retryAfterSec: Math.ceil(ctx.ttl / 1000),
+      }),
+  });
+  await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
+
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('x-correlation-id', req.id);
+  });
+  app.addHook('onResponse', async (req, reply) => {
+    const route = req.routeOptions?.url ?? 'unmatched';
+    httpDuration.observe(
+      { method: req.method, route, status: `${Math.floor(reply.statusCode / 100)}xx` },
+      reply.elapsedTime / 1000,
+    );
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    const correlationId = String(req.id);
+    if (err instanceof HttpError) {
+      if (err.extra.retryAfterSec) reply.header('retry-after', String(err.extra.retryAfterSec));
+      return reply
+        .status(err.status)
+        .send({ error: { code: err.code, message: err.message, correlationId, ...err.extra } });
+    }
+    const e = err as { statusCode?: number; code?: string; message?: string; validation?: unknown };
+    if (e.statusCode === 413 || e.code === 'FST_ERR_CTP_BODY_TOO_LARGE')
+      return reply.status(413).send({
+        error: { code: 'payload_too_large', message: 'Request body is too large', correlationId },
+      });
+    if (e.statusCode && e.statusCode >= 400 && e.statusCode < 500)
+      return reply.status(e.statusCode).send({
+        error: { code: 'bad_request', message: e.message ?? 'Bad request', correlationId },
+      });
+    req.log.error({ err }, 'unhandled error');
+    return reply.status(500).send({
+      error: {
+        code: 'internal',
+        message: 'Something went wrong on our side. Please retry.',
+        correlationId,
+      },
+    });
+  });
+  app.setNotFoundHandler((req, reply) =>
+    reply
+      .status(404)
+      .send({ error: { code: 'not_found', message: 'Not found', correlationId: String(req.id) } }),
+  );
+
+  // Better Auth catch-all (same-origin via the web proxy).
+  app.route({
+    method: ['GET', 'POST'],
+    url: '/api/auth/*',
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+    async handler(req, reply) {
+      const url = new URL(req.url, deps.env.NEXT_PUBLIC_APP_URL);
+      const headers = fromNodeHeaders(req.headers);
+      headers.set('x-forwarded-for', req.ip);
+      const request = new Request(url.toString(), {
+        method: req.method,
+        headers,
+        ...(req.body ? { body: JSON.stringify(req.body) } : {}),
+      });
+      const response = await deps.auth.handler(request);
+      reply.status(response.status);
+      response.headers.forEach((value, key) => {
+        if (key.toLowerCase() !== 'set-cookie') reply.header(key, value);
+      });
+      const cookies = response.headers.getSetCookie();
+      if (cookies.length) reply.header('set-cookie', cookies);
+      if (url.pathname.endsWith('/sign-out')) {
+        const u = await currentUser(deps, req).catch(() => null);
+        if (u) deps.hub.disconnectUser(u.id);
+      }
+      return reply.send(response.body ? await response.text() : null);
+    },
+  });
+
+  app.get('/ws', { websocket: true }, async (socket, req) => {
+    const origin = req.headers.origin;
+    if (origin && origin !== deps.env.NEXT_PUBLIC_APP_URL) {
+      socket.close(4003, 'origin not allowed');
+      return;
+    }
+    const session = await deps.auth.api
+      .getSession({ headers: fromNodeHeaders(req.headers) })
+      .catch(() => null);
+    if (!session?.user) {
+      socket.close(4001, 'sign in required');
+      return;
+    }
+    deps.hub.attach(socket, { id: session.user.id, name: session.user.name });
+  });
+
+  healthRoutes(app, deps);
+  meRoutes(app, deps);
+  tripRoutes(app, deps, opts.kick);
+  planRoutes(app, deps, opts.kick);
+  collabRoutes(app, deps, opts.kick);
+  moneyRoutes(app, deps, opts.kick);
+  travelRoutes(app, deps, opts.kick);
+  jobRoutes(app, deps, opts.kick);
+  discoverRoutes(app, deps);
+  communityRoutes(app, deps, opts.kick);
+  mediaRoutes(app, deps);
+
+  return { app, deps };
+}

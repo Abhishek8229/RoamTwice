@@ -1,0 +1,230 @@
+import { config } from 'dotenv';
+import { resolve } from 'node:path';
+import { Queue, Worker, type Job } from 'bullmq';
+import { Redis } from 'ioredis';
+import pino from 'pino';
+import { createDb, type Prisma } from '@roamtwice/db';
+import { major, type PlanDocument, type PrivateInputs } from '@roamtwice/domain';
+import { defaultShocks, runStressAsync, type Shock } from '@roamtwice/simulation';
+import { createDecipheriv } from 'node:crypto';
+
+config({ path: resolve(import.meta.dirname, '../../../.env'), quiet: true });
+
+const log = pino({ level: process.env.LOG_LEVEL ?? 'info', base: { service: 'roamtwice-worker' } });
+const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:56379';
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) throw new Error('DATABASE_URL is required');
+const KEY = Buffer.from(process.env.APP_ENCRYPTION_KEY ?? '', 'base64');
+if (KEY.length !== 32) throw new Error('APP_ENCRYPTION_KEY must be 32 bytes, base64');
+
+const db = createDb({ url: DATABASE_URL, max: 5, applicationName: 'roamtwice-worker' });
+const redis = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
+const connection = { url: REDIS_URL };
+
+function decrypt(token: string): string {
+  const [, iv, tag, ct] = token.split('.');
+  const d = createDecipheriv('aes-256-gcm', KEY, Buffer.from(iv!, 'base64url'));
+  d.setAuthTag(Buffer.from(tag!, 'base64url'));
+  return Buffer.concat([d.update(Buffer.from(ct!, 'base64url')), d.final()]).toString('utf8');
+}
+
+async function privateInputs(tripId: string): Promise<PrivateInputs> {
+  const rows = await db.privateInput.findMany({
+    where: { tripId },
+    select: { travelerId: true, budgetCipher: true, currency: true },
+  });
+  return {
+    budgets: Object.fromEntries(
+      rows
+        .filter((r) => r.budgetCipher)
+        .map((r) => [
+          r.travelerId,
+          { amountMinor: Number(decrypt(r.budgetCipher!)), currency: r.currency },
+        ]),
+    ),
+  };
+}
+
+function publishProgress(tripId: string, runId: string, progress: number, status: string) {
+  const env = {
+    v: 1,
+    id: `job-${runId}-${progress}`,
+    name: 'job.progress',
+    tripId,
+    at: new Date().toISOString(),
+    payload: { runId, progress, status },
+  };
+  void redis.publish(`ephemeral:${tripId}`, JSON.stringify({ ...env, origin: 'worker' }));
+}
+
+/** F09: large stress jobs. The base revision and evidence are frozen by the run record. */
+async function stressJob(job: Job<{ runId: string }>) {
+  const run = await db.stressRun.findUnique({ where: { id: job.data.runId } });
+  if (!run) return { skipped: 'missing' };
+  if (run.status === 'completed' || run.status === 'cancelled') return { skipped: run.status };
+  const rev = await db.revision.findUnique({ where: { id: run.revisionId } });
+  if (!rev) throw new Error('Revision missing');
+  const doc = rev.document as unknown as PlanDocument;
+  const cfg = run.config as { seed: number; runs: number; repair: boolean; preset: string };
+  let priv = await privateInputs(run.tripId);
+  if (Object.keys(priv.budgets).length === 0 && doc.sample)
+    priv = { budgets: Object.fromEntries(doc.travelers.map((t) => [t.id, major(8000)])) };
+  const shocks: Shock[] =
+    cfg.preset === 'none'
+      ? []
+      : cfg.preset === 'late-start-90'
+        ? [
+            {
+              id: 'late-start-90',
+              kind: 'day_delay',
+              dayId: doc.days[doc.days.length - 1]!.id,
+              probability: 1,
+              minutes: { type: 'fixed', value: 90 },
+              source: 'Preset: last day starts 90 minutes late',
+            },
+          ]
+        : defaultShocks(doc);
+  await db.stressRun.update({
+    where: { id: run.id },
+    data: { status: 'running', startedAt: new Date(), progress: 0 },
+  });
+  const started = Date.now();
+  let lastWrite = 0;
+  const { summary, timedOut } = await runStressAsync(
+    doc,
+    priv,
+    { seed: cfg.seed, runs: cfg.runs, shocks, repair: cfg.repair },
+    {
+      chunk: 50,
+      deadlineMs: 120_000,
+      isCancelled: async () => (await redis.get(`cancel:${run.id}`)) === '1',
+      onProgress: async (done, total) => {
+        const pct = Math.round((done / Math.max(1, total)) * 100);
+        if (Date.now() - lastWrite > 250 || done === total) {
+          lastWrite = Date.now();
+          publishProgress(run.tripId, run.id, pct, 'running');
+          await db.stressRun.update({ where: { id: run.id }, data: { progress: pct } });
+          await job.updateProgress(pct);
+        }
+      },
+    },
+  );
+  const cancelled = summary.cancelled && !timedOut;
+  const ms = Date.now() - started;
+  await db.stressRun.update({
+    where: { id: run.id },
+    data: {
+      status: cancelled ? 'cancelled' : timedOut ? 'failed' : 'completed',
+      error: timedOut ? 'Timed out after 120 s; partial results kept' : null,
+      progress:
+        summary.completed === summary.requested
+          ? 100
+          : Math.round((summary.completed / Math.max(1, summary.requested)) * 100),
+      finishedAt: new Date(),
+      summary: {
+        ...summary,
+        computeMs: ms,
+        queueDelayMs: run.startedAt ? 0 : started - run.createdAt.getTime(),
+      } as unknown as Prisma.InputJsonValue,
+    },
+  });
+  publishProgress(run.tripId, run.id, 100, cancelled ? 'cancelled' : 'completed');
+  log.info({ runId: run.id, runs: summary.completed, ms }, 'stress run finished');
+  return { completed: summary.completed, ms };
+}
+
+const simulation = new Worker(
+  'simulation',
+  async (job) => {
+    try {
+      return await stressJob(job as Job<{ runId: string }>);
+    } catch (err) {
+      await db.stressRun
+        .update({
+          where: { id: (job.data as { runId: string }).runId },
+          data: {
+            status: job.attemptsMade + 1 >= (job.opts.attempts ?? 1) ? 'failed' : 'queued',
+            error: (err as Error).message.slice(0, 500),
+          },
+        })
+        .catch(() => undefined);
+      throw err;
+    }
+  },
+  { connection, concurrency: 2, lockDuration: 60_000 },
+);
+
+const ops = new Worker(
+  'ops',
+  async (job) => {
+    if (job.name === 'echo') {
+      const result = {
+        echoedAt: Date.now(),
+        queuedAt: job.data.at,
+        latencyMs: Date.now() - job.data.at,
+      };
+      await db.jobRecord
+        .update({
+          where: { id: String(job.id) },
+          data: { status: 'completed', attempts: job.attemptsMade + 1, result },
+        })
+        .catch(() => undefined);
+      return result;
+    }
+    if (job.name === 'purge') return purge();
+    return null;
+  },
+  { connection, concurrency: 4 },
+);
+
+/** Retention: expire heavy transient data and stale guest drafts. */
+async function purge() {
+  const now = new Date();
+  const [drafts, runs, idem, grants] = await Promise.all([
+    db.guestDraft.deleteMany({ where: { expiresAt: { lt: now } } }),
+    db.stressRun.updateMany({
+      where: { expiresAt: { lt: now }, summary: { not: undefined } },
+      data: { summary: undefined },
+    }),
+    db.idempotencyRecord.deleteMany({
+      where: { createdAt: { lt: new Date(Date.now() - 7 * 864e5) } },
+    }),
+    db.locationGrant.updateMany({
+      where: { expiresAt: { lt: now }, lastLat: { not: null } },
+      data: { lastLat: null, lastLng: null },
+    }),
+  ]);
+  const out = {
+    drafts: drafts.count,
+    runs: runs.count,
+    idempotency: idem.count,
+    grants: grants.count,
+  };
+  log.info(out, 'retention purge');
+  return out;
+}
+
+const opsQueue = new Queue('ops', { connection });
+await opsQueue.upsertJobScheduler('purge-hourly', { every: 3600_000 }, { name: 'purge', data: {} });
+
+for (const w of [simulation, ops]) {
+  w.on('failed', (job, err) =>
+    log.warn(
+      { queue: w.name, jobId: job?.id, attempts: job?.attemptsMade, err: err.message },
+      'job failed',
+    ),
+  );
+  w.on('error', (err) => log.error({ queue: w.name, err: err.message }, 'worker error'));
+}
+log.info('worker started');
+
+async function shutdown(signal: string) {
+  log.info({ signal }, 'worker shutting down');
+  const force = setTimeout(() => process.exit(1), 20_000);
+  force.unref();
+  await Promise.allSettled([simulation.close(), ops.close(), opsQueue.close()]);
+  await Promise.allSettled([redis.quit(), db.$disconnect()]);
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));

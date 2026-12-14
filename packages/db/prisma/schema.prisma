@@ -1,0 +1,615 @@
+// RoamTwice relational schema. See docs/DATABASE.md for the ER description, retention and privacy rules.
+// Spatial columns use PostGIS via Unsupported(...) and parameterised raw SQL.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Identity (Better Auth core tables)
+
+model User {
+  id            String    @id
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  sessions     Session[]
+  accounts     Account[]
+  profile      TravelerProfile?
+  memberships  TripMember[]
+  ownedTrips   Trip[]           @relation("TripOwner")
+  privateInput PrivateInput[]
+  consents     Consent[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+// ───────────────────────────── Profiles and consent (F08)
+
+model TravelerProfile {
+  userId          String   @id
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Non-sensitive preferences (pace, wake time, walking comfort, accommodation, weights).
+  preferences     Json     @default("{}")
+  /// Opt-out of learned personalisation.
+  personalization Boolean  @default(true)
+  /// Pending learned suggestions awaiting the traveler's decision.
+  suggestions     Json     @default("[]")
+  homeCurrency    String   @default("INR")
+  units           String   @default("metric")
+  reducedMotion   Boolean  @default(false)
+  lowPower        Boolean  @default(false)
+  updatedAt       DateTime @updatedAt
+
+  @@map("traveler_profile")
+}
+
+model Consent {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String // location_sharing | personalization | email_reminders | publish_media
+  scope     String? // trip id when trip-specific
+  grantedAt DateTime  @default(now())
+  revokedAt DateTime?
+
+  @@index([userId, kind])
+  @@map("consent")
+}
+
+// ───────────────────────────── Trips, membership and invitations (F04)
+
+enum TripStatus {
+  draft
+  planning
+  approved
+  active
+  completed
+  archived
+}
+
+enum MemberRole {
+  owner
+  organizer
+  editor
+  viewer
+}
+
+model Trip {
+  id               String     @id @default(uuid()) @db.Uuid
+  ownerId          String
+  owner            User       @relation("TripOwner", fields: [ownerId], references: [id])
+  title            String
+  status           TripStatus @default(draft)
+  sample           Boolean    @default(false)
+  currency         String     @default("INR")
+  zone             String     @default("Asia/Kolkata")
+  startsOn         String?
+  endsOn           String?
+  decisionRule     String     @default("organizer_final") // organizer_final | majority_then_organizer | unanimous
+  finalBranchId    String?    @db.Uuid
+  finalRevisionId  String?    @db.Uuid
+  forkedFromPubId  String?    @db.Uuid
+  lastOpenedBranch String?    @db.Uuid
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  archivedAt       DateTime?
+  deletedAt        DateTime?
+  seq              Int        @default(0) /// Last outbox sequence number for this trip.
+
+  members      TripMember[]
+  invites      Invite[]
+  branches     Branch[]
+  revisions    Revision[]
+  privateInput PrivateInput[]
+  comments     Comment[]
+  votes        Vote[]
+  approvals    Approval[]
+  expenses     ExpenseEntry[]
+  actuals      ActualEvent[]
+  stressRuns   StressRun[]
+  outbox       OutboxEvent[]
+  publications Publication[]
+  uploads      Upload[]
+  grants       LocationGrant[]
+  checklist    ChecklistItem[]
+  recaps       Recap[]
+
+  @@index([ownerId, status])
+  @@map("trip")
+}
+
+model TripMember {
+  id         String     @id @default(uuid()) @db.Uuid
+  tripId     String     @db.Uuid
+  trip       Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role       MemberRole
+  /// The traveler entity this member owns inside plan documents.
+  travelerId String
+  joinedAt   DateTime   @default(now())
+  removedAt  DateTime?
+  attendance String     @default("pending") // pending | going | maybe | not_going
+
+  @@unique([tripId, userId])
+  @@unique([tripId, travelerId])
+  @@index([userId])
+  @@map("trip_member")
+}
+
+model Invite {
+  id          String     @id @default(uuid()) @db.Uuid
+  tripId      String     @db.Uuid
+  trip        Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  /// SHA-256 of the token. The raw token is shown once and never stored.
+  tokenHash   String     @unique
+  role        MemberRole
+  maxUses     Int        @default(1)
+  uses        Int        @default(0)
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdById String
+  createdAt   DateTime   @default(now())
+
+  @@index([tripId])
+  @@map("invite")
+}
+
+/// Private per-traveler inputs. Sensitive values are AES-256-GCM encrypted at the application layer.
+model PrivateInput {
+  id              String   @id @default(uuid()) @db.Uuid
+  tripId          String   @db.Uuid
+  trip            Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  travelerId      String
+  budgetCipher    String? /// encrypted integer minor units
+  currency        String   @default("INR")
+  originCipher    String? /// encrypted free-text origin / home area
+  notesCipher     String?
+  shareDietary    Boolean  @default(false)
+  dietary         String?
+  accessibility   String?
+  shareAccessible Boolean  @default(false)
+  updatedAt       DateTime @updatedAt
+
+  @@unique([tripId, userId])
+  @@map("private_input")
+}
+
+// ───────────────────────────── Planning: branches and immutable revisions (F07)
+
+model Branch {
+  id             String    @id @default(uuid()) @db.Uuid
+  tripId         String    @db.Uuid
+  trip           Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  name           String
+  kind           String    @default("main") // main | alternative | scenario
+  headRevisionId String?   @db.Uuid
+  forkRevisionId String?   @db.Uuid
+  createdById    String
+  createdAt      DateTime  @default(now())
+  archivedAt     DateTime?
+
+  revisions Revision[]
+
+  @@unique([tripId, name])
+  @@map("branch")
+}
+
+model Revision {
+  id            String   @id @default(uuid()) @db.Uuid
+  tripId        String   @db.Uuid
+  trip          Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  branchId      String   @db.Uuid
+  branch        Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  number        Int
+  /// Parent revision IDs (two parents for a merge).
+  parentIds     String[] @db.Uuid
+  authorId      String
+  /// Full plan document (shared data only — never private inputs).
+  document      Json
+  changeSet     Json     @default("[]")
+  message       String   @default("")
+  engineVersion String
+  docHash       String
+  createdAt     DateTime @default(now())
+
+  @@unique([branchId, number])
+  @@index([tripId, createdAt])
+  @@map("revision")
+}
+
+model IdempotencyRecord {
+  id          String   @id @default(uuid()) @db.Uuid
+  userKey     String /// user id or guest token hash
+  key         String
+  route       String
+  requestHash String
+  status      Int
+  response    Json
+  createdAt   DateTime @default(now())
+
+  @@unique([userKey, key])
+  @@index([createdAt])
+  @@map("idempotency_record")
+}
+
+// ───────────────────────────── Collaboration
+
+model Comment {
+  id            String    @id @default(uuid()) @db.Uuid
+  tripId        String    @db.Uuid
+  trip          Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  branchId      String?   @db.Uuid
+  anchorEventId String?
+  authorId      String
+  body          String
+  createdAt     DateTime  @default(now())
+  resolvedAt    DateTime?
+  resolvedById  String?
+  deletedAt     DateTime?
+
+  @@index([tripId, createdAt])
+  @@map("comment")
+}
+
+model Vote {
+  id          String   @id @default(uuid()) @db.Uuid
+  tripId      String   @db.Uuid
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  subjectType String // branch | destination | proposal
+  subjectId   String
+  revisionId  String?  @db.Uuid
+  userId      String
+  value       Int // +1 / 0 / -1
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tripId, subjectType, subjectId, userId])
+  @@map("vote")
+}
+
+model Approval {
+  id            String    @id @default(uuid()) @db.Uuid
+  tripId        String    @db.Uuid
+  trip          Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  branchId      String    @db.Uuid
+  revisionId    String    @db.Uuid
+  userId        String
+  createdAt     DateTime  @default(now())
+  invalidatedAt DateTime?
+  reason        String?
+
+  @@index([tripId, branchId])
+  @@map("approval")
+}
+
+model OutboxEvent {
+  id          BigInt    @id @default(autoincrement())
+  tripId      String    @db.Uuid
+  trip        Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  seq         Int
+  name        String
+  branchId    String?   @db.Uuid
+  revision    Int?
+  /// Minimal payload; recipients refetch authorised state. Never contains private inputs.
+  payload     Json
+  createdAt   DateTime  @default(now())
+  publishedAt DateTime?
+
+  @@unique([tripId, seq])
+  @@index([publishedAt])
+  @@map("outbox_event")
+}
+
+// ───────────────────────────── Costs and travel actuals (F10)
+
+model ExpenseEntry {
+  id         String   @id @default(uuid()) @db.Uuid
+  tripId     String   @db.Uuid
+  trip       Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  clientId   String /// client-generated; replay-safe
+  kind       String // payment | refund | settlement | adjustment
+  currency   String
+  amountMinor BigInt
+  payerId    String /// traveler id
+  split      Json     @default("[]")
+  toId       String?
+  note       String?
+  occurredAt DateTime
+  createdBy  String
+  createdAt  DateTime @default(now())
+  correctsId String?  @db.Uuid
+
+  @@unique([tripId, clientId])
+  @@map("expense_entry")
+}
+
+model ActualEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  tripId     String   @db.Uuid
+  trip       Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  clientId   String
+  travelerId String
+  type       String // checkin | skip | delay | note | arrival | correction
+  eventId    String?
+  observedAt DateTime
+  source     String   @default("manual") // manual | location | inferred
+  payload    Json     @default("{}")
+  createdBy  String
+  createdAt  DateTime @default(now())
+
+  @@unique([tripId, clientId])
+  @@index([tripId, observedAt])
+  @@map("actual_event")
+}
+
+model LocationGrant {
+  id        String    @id @default(uuid()) @db.Uuid
+  tripId    String    @db.Uuid
+  trip      Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  userId    String
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  lastLng   Float?
+  lastLat   Float?
+  lastAt    DateTime?
+
+  @@index([tripId, userId])
+  @@map("location_grant")
+}
+
+model ChecklistItem {
+  id        String    @id @default(uuid()) @db.Uuid
+  tripId    String    @db.Uuid
+  trip      Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  clientId  String
+  userId    String?
+  label     String
+  kind      String    @default("packing") // packing | reminder | document
+  dueAt     DateTime?
+  doneAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([tripId, clientId])
+  @@map("checklist_item")
+}
+
+// ───────────────────────────── Simulation jobs (F09)
+
+model StressRun {
+  id          String    @id @default(uuid()) @db.Uuid
+  tripId      String    @db.Uuid
+  trip        Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  branchId    String    @db.Uuid
+  revisionId  String    @db.Uuid
+  config      Json
+  inputHash   String
+  status      String    @default("queued") // queued | running | completed | cancelled | failed
+  progress    Int       @default(0)
+  summary     Json?
+  error       String?
+  createdBy   String
+  createdAt   DateTime  @default(now())
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  expiresAt   DateTime?
+
+  @@index([tripId, createdAt])
+  @@map("stress_run")
+}
+
+// ───────────────────────────── Media, publication and community (F11)
+
+model Upload {
+  id         String    @id @default(uuid()) @db.Uuid
+  tripId     String?   @db.Uuid
+  trip       Trip?     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  ownerId    String
+  objectKey  String    @unique
+  purpose    String // booking | photo | recap_video
+  mime       String
+  bytes      Int
+  sha256     String?
+  status     String    @default("pending") // pending | quarantined | ready | rejected | deleted
+  extracted  Json?
+  createdAt  DateTime  @default(now())
+  deletedAt  DateTime?
+
+  @@index([ownerId])
+  @@map("upload")
+}
+
+model Recap {
+  id          String    @id @default(uuid()) @db.Uuid
+  tripId      String    @db.Uuid
+  trip        Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  ownerId     String
+  story       Json
+  renderState String    @default("none") // none | queued | rendering | ready | failed | cancelled | expired
+  renderKey   String?
+  renderError String?
+  progress    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  expiresAt   DateTime?
+
+  @@map("recap")
+}
+
+model Publication {
+  id          String    @id @default(uuid()) @db.Uuid
+  slug        String    @unique
+  tripId      String    @db.Uuid
+  trip        Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  revisionId  String    @db.Uuid
+  publisherId String
+  /// Sanitised snapshot: no budgets, homes, bookings, contacts, comments or identities.
+  snapshot    Json
+  title       String
+  region      String
+  season      String
+  priceBand   String
+  durationDays Int
+  interests   String[]
+  status      String    @default("published") // published | unpublished | removed
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  bookmarks Bookmark[]
+  reports   Report[]
+
+  @@index([status, region])
+  @@map("publication")
+}
+
+model Bookmark {
+  publicationId String      @db.Uuid
+  publication   Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  userId        String
+  createdAt     DateTime    @default(now())
+
+  @@id([publicationId, userId])
+  @@map("bookmark")
+}
+
+model Report {
+  id            String      @id @default(uuid()) @db.Uuid
+  publicationId String      @db.Uuid
+  publication   Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  reporterId    String
+  reason        String
+  details       String?
+  status        String      @default("open") // open | actioned | dismissed
+  createdAt     DateTime    @default(now())
+  resolvedAt    DateTime?
+  resolvedById  String?
+  action        String?
+
+  @@index([status])
+  @@map("report")
+}
+
+// ───────────────────────────── Operations
+
+model AuditEvent {
+  id        BigInt   @id @default(autoincrement())
+  actorId   String?
+  tripId    String?  @db.Uuid
+  action    String
+  target    String?
+  detail    Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  @@index([tripId, createdAt])
+  @@index([actorId, createdAt])
+  @@map("audit_event")
+}
+
+model JobRecord {
+  id        String   @id
+  queue     String
+  name      String
+  tripId    String?  @db.Uuid
+  ownerId   String?
+  status    String   @default("queued")
+  attempts  Int      @default(0)
+  result    Json?
+  error     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([queue, status])
+  @@map("job_record")
+}
+
+/// Licensed place catalogue for discovery and spatial search (PostGIS).
+model PlaceCatalog {
+  id         String                                @id
+  name       String
+  kind       String
+  region     String
+  zone       String
+  tags       String[]
+  geog       Unsupported("geography(Point, 4326)")
+  provenance Json
+  createdAt  DateTime                              @default(now())
+
+  @@index([geog], type: Gist)
+  @@map("place_catalog")
+}
+
+/// Guest sandbox drafts preserved through sign-in. Claimable once with the token held by the browser.
+model GuestDraft {
+  id         String    @id @default(uuid()) @db.Uuid
+  tokenHash  String    @unique
+  document   Json
+  sandbox    Json      @default("{}")
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  claimedAt  DateTime?
+  claimedBy  String?
+  tripId     String?   @db.Uuid
+
+  @@map("guest_draft")
+}

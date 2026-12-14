@@ -12,6 +12,10 @@ import {
  * Statistical stress testing (F09). Versioned, explicit uncertainty model. Results are
  * outcomes of hypothetical scenarios, not calibrated probabilities.
  */
+// Pure package: no DOM/Node typings. Both runtimes provide setTimeout.
+declare const setTimeout: (cb: () => void, ms: number) => unknown;
+const yieldToEventLoop = () => new Promise<void>((r) => setTimeout(r, 0));
+
 export const STRESS_MODEL_VERSION = 'stress-1.0.0';
 
 export type Distribution =
@@ -316,6 +320,68 @@ export function runStress(
   return {
     summary: summarise(cfg, runs, outcomes, cancelled, base.engineVersion, shocksFired),
     outcomes,
+  };
+}
+
+export interface AsyncRunOptions {
+  readonly chunk?: number;
+  readonly isCancelled?: () => Promise<boolean> | boolean;
+  readonly onProgress?: (done: number, total: number) => void | Promise<void>;
+  readonly deadlineMs?: number;
+}
+
+/**
+ * Chunked, cancellable runner for workers: yields to the event loop between chunks so
+ * cancellation, heartbeats and shutdown can be observed. Results equal runStress for the
+ * same config because each run's randomness depends only on (seed, run index, shock id).
+ */
+export async function runStressAsync(
+  plan: PlanDocument,
+  priv: PrivateInputs,
+  cfg: StressConfig,
+  opts: AsyncRunOptions = {},
+): Promise<{ summary: StressSummary; outcomes: RunOutcome[]; timedOut: boolean }> {
+  const runs = Math.max(0, Math.min(20_000, Math.floor(cfg.runs)));
+  const chunk = Math.max(1, opts.chunk ?? 100);
+  const base = evaluate(plan, priv, { scenario: cfg.baseScenario ?? [], locks: cfg.locks });
+  const outcomes: RunOutcome[] = [];
+  const shocksFired: Record<string, number> = {};
+  const started = Date.now();
+  let cancelled = false;
+  let timedOut = false;
+  for (let i = 0; i < runs; i++) {
+    if (i % chunk === 0 && i > 0) {
+      await yieldToEventLoop();
+      if (await opts.isCancelled?.()) {
+        cancelled = true;
+        break;
+      }
+      if (opts.deadlineMs !== undefined && Date.now() - started > opts.deadlineMs) {
+        timedOut = true;
+        cancelled = true;
+        break;
+      }
+      await opts.onProgress?.(i, runs);
+    }
+    const { perturbations, fired } = drawPerturbations(plan, cfg, i);
+    for (const f of fired) shocksFired[f] = (shocksFired[f] ?? 0) + 1;
+    const scenario = [...(cfg.baseScenario ?? []), ...perturbations];
+    let r = evaluate(plan, priv, { scenario, locks: cfg.locks });
+    let repaired = false;
+    if (cfg.repair && !r.feasible) {
+      const rep = findRepairs(plan, priv, { scenario, locks: cfg.locks });
+      if (rep.best) {
+        r = rep.best.result;
+        repaired = true;
+      }
+    }
+    outcomes.push(judge(plan, base, r, i, perturbations, repaired));
+  }
+  await opts.onProgress?.(outcomes.length, runs);
+  return {
+    summary: summarise(cfg, runs, outcomes, cancelled, base.engineVersion, shocksFired),
+    outcomes,
+    timedOut,
   };
 }
 

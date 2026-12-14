@@ -1,0 +1,183 @@
+import { resolve } from 'node:path';
+import { config } from 'dotenv';
+import { Queue } from 'bullmq';
+import { Redis } from 'ioredis';
+import type { FastifyInstance } from 'fastify';
+import { createDb, type Db } from '@roamtwice/db';
+import { createAuth } from '../../src/auth';
+import { loadEnv } from '../../src/env';
+import { makeCipher } from '../../src/lib/crypto';
+import type { Mailer } from '../../src/lib/mail';
+import { createStorage } from '../../src/lib/storage';
+import { buildServer } from '../../src/server';
+import { createDispatcher } from '../../src/services/outbox';
+import { createHub } from '../../src/ws/hub';
+
+config({ path: resolve(import.meta.dirname, '../../../../.env'), quiet: true });
+
+export interface Harness {
+  app: FastifyInstance;
+  db: Db;
+  mails: { to: string; subject: string; text: string }[];
+  close: () => Promise<void>;
+  drain: () => Promise<void>;
+}
+
+const TABLES = [
+  'outbox_event',
+  'approval',
+  'vote',
+  'comment',
+  'expense_entry',
+  'actual_event',
+  'location_grant',
+  'checklist_item',
+  'stress_run',
+  'bookmark',
+  'report',
+  'publication',
+  'recap',
+  'upload',
+  'revision',
+  'branch',
+  'invite',
+  'private_input',
+  'trip_member',
+  'trip',
+  'guest_draft',
+  'idempotency_record',
+  'audit_event',
+  'job_record',
+  'consent',
+  'traveler_profile',
+  'verification',
+  'account',
+  'session',
+  '"user"',
+];
+
+export async function startHarness(): Promise<Harness> {
+  const url = process.env.TEST_DATABASE_URL!;
+  const env = loadEnv({
+    ...process.env,
+    NODE_ENV: 'test',
+    DATABASE_URL: url,
+    REDIS_URL: `${process.env.REDIS_URL ?? 'redis://localhost:56379'}/2`,
+    LOG_LEVEL: 'warn',
+  });
+  const db = createDb({ url, max: 5 });
+  await db.$executeRawUnsafe(`TRUNCATE ${TABLES.join(', ')} RESTART IDENTITY CASCADE`);
+  const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+  await redis.flushdb();
+  const sub = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+  const pub = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+  const connection = { url: env.REDIS_URL };
+  const queues = {
+    simulation: new Queue('simulation-test', { connection }),
+    ops: new Queue('ops-test', { connection }),
+    render: new Queue('render-test', { connection }),
+  };
+  const mails: Harness['mails'] = [];
+  const mailer: Mailer = {
+    send: async (to, subject, text) => void mails.push({ to, subject, text }),
+  };
+  const dispatcher = createDispatcher(db, pub, console);
+  const { app } = await buildServer(
+    (log) => ({
+      env,
+      db,
+      redis,
+      auth: createAuth(env, db, mailer),
+      cipher: makeCipher(env.APP_ENCRYPTION_KEY),
+      mailer,
+      queues,
+      hub: createHub(db, sub, pub, log),
+      storage: createStorage(env),
+      log,
+    }),
+    { kick: () => dispatcher.kick(), logger: false },
+  );
+  await app.ready();
+  return {
+    app,
+    db,
+    mails,
+    drain: () => dispatcher.drain(),
+    close: async () => {
+      await app.close();
+      await Promise.allSettled([
+        ...Object.values(queues).map((q) => q.obliterate({ force: true }).then(() => q.close())),
+        redis.quit(),
+        sub.quit(),
+        pub.quit(),
+        db.$disconnect(),
+      ]);
+    },
+  };
+}
+
+/** A signed-in test user. Registers, follows the emailed verification link and signs in. */
+export async function user(
+  h: Harness,
+  name: string,
+): Promise<{ cookie: string; email: string; id: string }> {
+  const email = `${name.toLowerCase().replace(/\W/g, '')}-${Date.now()}@example.test`;
+  const password = 'correct-horse-battery-staple';
+  const headers = { origin: 'http://localhost:3000', 'content-type': 'application/json' };
+  const up = await h.app.inject({
+    method: 'POST',
+    url: '/api/auth/sign-up/email',
+    headers,
+    payload: { email, password, name },
+  });
+  if (up.statusCode !== 200) throw new Error(`sign-up failed ${up.statusCode} ${up.body}`);
+  const mail = h.mails.filter((m) => m.to === email).at(-1);
+  const link = mail?.text.match(/http:\/\/localhost:3000(\S+)/)?.[1];
+  if (!link) throw new Error('verification mail missing');
+  const v = await h.app.inject({ method: 'GET', url: link });
+  if (v.statusCode >= 400) throw new Error(`verify failed ${v.statusCode}`);
+  const inRes = await h.app.inject({
+    method: 'POST',
+    url: '/api/auth/sign-in/email',
+    headers,
+    payload: { email, password },
+  });
+  if (inRes.statusCode !== 200) throw new Error(`sign-in failed ${inRes.statusCode} ${inRes.body}`);
+  const cookies = ([] as string[]).concat(inRes.headers['set-cookie'] ?? []);
+  const cookie = cookies.map((c) => c.split(';')[0]).join('; ');
+  return { cookie, email, id: JSON.parse(inRes.body).user.id };
+}
+
+export function as(h: Harness, u: { cookie: string } | null) {
+  const call = async (
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    url: string,
+    payload?: unknown,
+    headers: Record<string, string> = {},
+  ) => {
+    const r = await h.app.inject({
+      method,
+      url,
+      payload: payload as never,
+      headers: {
+        ...(u ? { cookie: u.cookie } : {}),
+        ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...headers,
+      },
+    });
+    return {
+      status: r.statusCode,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- loose JSON access in tests
+      body: r.body ? (JSON.parse(r.body) as Record<string, any>) : {},
+      raw: r.body,
+    };
+  };
+  return {
+    get: (url: string) => call('GET', url),
+    post: (url: string, body?: unknown, headers?: Record<string, string>) =>
+      call('POST', url, body ?? {}, headers),
+    put: (url: string, body: unknown) => call('PUT', url, body),
+    patch: (url: string, body: unknown) => call('PATCH', url, body),
+    del: (url: string, body?: unknown) => call('DELETE', url, body),
+  };
+}
