@@ -1,0 +1,22 @@
+{
+  "name": "@roamtwice/fixtures",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Clearly labelled synthetic sample trips and reference scenarios (Section 14).",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "lint": "eslint src",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@roamtwice/domain": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}

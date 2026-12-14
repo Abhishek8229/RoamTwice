@@ -1,0 +1,53 @@
+node_modules/
+.pnpm-store/
+dist/
+.next/
+out/
+coverage/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment and secrets — never commit real values
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Generated clients
+packages/db/src/generated/
+
+# Test and tool output
+playwright-report/
+test-results/
+blob-report/
+apps/web/e2e/.auth/
+reports/local/
+*.log
+
+# Python
+services/optimizer/.venv/
+__pycache__/
+.pytest_cache/
+
+# Local data / caches
+.cache/
+scripts/geodata/.cache/
+tmp/
+*.mp4
+!apps/web/public/**/*.mp4
+
+# Terraform local state
+infra/terraform/**/.terraform/
+infra/terraform/**/*.tfstate*
+infra/terraform/**/*.tfvars
+!infra/terraform/**/example.tfvars
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.kiro/

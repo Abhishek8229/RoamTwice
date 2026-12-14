@@ -1,0 +1,24 @@
+{
+  "name": "@roamtwice/simulation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic playback index (seek-derived scenes) and seeded statistical stress testing.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "lint": "eslint src test",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@roamtwice/domain": "workspace:*"
+  },
+  "devDependencies": {
+    "@roamtwice/fixtures": "workspace:*",
+    "fast-check": "^4.3.0",
+    "vitest": "^5.1.2"
+  }
+}

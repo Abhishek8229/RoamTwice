@@ -1,0 +1,13 @@
+pnpm-lock.yaml
+node_modules
+dist
+.next
+coverage
+.turbo
+docs/BUILD_BRIEF.md
+packages/db/src/generated
+packages/db/prisma/migrations
+apps/web/public/geo
+services/optimizer/.venv
+services/optimizer/uv.lock
+infra/terraform/**/.terraform

@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "roamtwice-local",
+      "credentials": [{ "accessKey": "roamtwice", "secretKey": "roamtwice_local_secret" }],
+      "actions": ["Read", "Write", "List", "Tagging", "Admin"]
+    }
+  ]
+}

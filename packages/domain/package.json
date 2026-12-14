@@ -1,0 +1,23 @@
+{
+  "name": "@roamtwice/domain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure, deterministic trip domain: money, time, intervals, schedule engine, feasibility, repair and ranking.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "lint": "eslint src",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "temporal-polyfill": "^1.0.9"
+  },
+  "devDependencies": {
+    "fast-check": "^4.3.0",
+    "vitest": "^5.1.2"
+  }
+}

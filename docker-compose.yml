@@ -1,0 +1,109 @@
+# Local dependencies for RoamTwice. `pnpm infra:up` starts the default set and waits for health.
+# Optional profiles: `--profile optimizer`, `--profile observability`, `--profile routing`.
+name: roamtwice
+
+services:
+  postgres:
+    build: ./infra/postgres
+    image: roamtwice/postgres:17-postgis3-pgvector0.8
+    pull_policy: build
+    environment:
+      POSTGRES_USER: roamtwice
+      POSTGRES_PASSWORD: roamtwice_local
+      POSTGRES_DB: roamtwice
+    ports:
+      - '${POSTGRES_PORT:-55432}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U roamtwice -d roamtwice']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']
+    ports:
+      - '${REDIS_PORT:-56379}:6379'
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # S3-compatible private object store (SeaweedFS, Apache-2.0). Buckets are created by the API on start.
+  s3:
+    image: chrislusf/seaweedfs:3.85
+    command:
+      [
+        'server',
+        '-dir=/data',
+        '-s3',
+        '-s3.port=8333',
+        '-s3.config=/etc/seaweedfs/s3.json',
+        '-master.volumeSizeLimitMB=256',
+        '-volume.max=8',
+      ]
+    ports:
+      - '${S3_PORT:-58333}:8333'
+    volumes:
+      - s3data:/data
+      - ./infra/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1']
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+  mailpit:
+    image: axllent/mailpit:v1.24
+    ports:
+      - '${SMTP_PORT:-51025}:1025'
+      - '${MAILPIT_UI_PORT:-58025}:8025'
+    healthcheck:
+      test: ['CMD', '/mailpit', 'readyz']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  optimizer:
+    profiles: ['optimizer']
+    build: ./services/optimizer
+    ports:
+      - '${OPTIMIZER_PORT:-58090}:8090'
+    read_only: true
+    tmpfs: ['/tmp']
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 512M }
+
+  prometheus:
+    profiles: ['observability']
+    image: prom/prometheus:v3.3.0
+    volumes:
+      - ./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - '${PROMETHEUS_PORT:-59090}:9090'
+    extra_hosts: ['host.docker.internal:host-gateway']
+
+  grafana:
+    profiles: ['observability']
+    image: grafana/grafana:11.6.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./infra/observability/grafana:/etc/grafana/provisioning:ro
+    ports:
+      - '${GRAFANA_PORT:-53000}:3000'
+
+volumes:
+  pgdata:
+  redisdata:
+  s3data:

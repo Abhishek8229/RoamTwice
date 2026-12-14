@@ -1,0 +1,43 @@
+{
+  "name": "roamtwice",
+  "private": true,
+  "description": "RoamTwice — live your trip before you take it.",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.16.1",
+  "engines": {
+    "node": ">=24.11.0 <25",
+    "pnpm": ">=12.16.0"
+  },
+  "scripts": {
+    "doctor": "node scripts/doctor.mjs",
+    "dev": "turbo run dev --parallel --filter=@roamtwice/web --filter=@roamtwice/api --filter=@roamtwice/worker",
+    "infra:up": "docker compose up -d --wait",
+    "infra:down": "docker compose down",
+    "db:generate": "pnpm --filter @roamtwice/db generate",
+    "db:migrate": "pnpm --filter @roamtwice/db migrate:deploy",
+    "db:migrate:dev": "pnpm --filter @roamtwice/db migrate:dev",
+    "db:seed": "pnpm --filter @roamtwice/db seed",
+    "db:reset:local": "node scripts/db-reset-local.mjs",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:integration": "turbo run test:integration --concurrency=1",
+    "test:e2e": "pnpm --filter @roamtwice/web test:e2e",
+    "test:optimizer": "cd services/optimizer && uv run --frozen pytest -q",
+    "build": "turbo run build",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "secrets:scan": "node scripts/scan-secrets.mjs",
+    "verify": "node scripts/verify.mjs",
+    "geodata": "node scripts/geodata/build.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.0.0",
+    "prettier": "^3.10.3",
+    "turbo": "^2.11.14",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}
