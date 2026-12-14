@@ -17,7 +17,13 @@ import { idempotencyKey, requireUser, type AppDeps } from '../context';
 import { atLeast, requireMember } from '../lib/access';
 import { randomToken, sha256 } from '../lib/crypto';
 import { parse } from '../lib/http';
-import { blankDocument, createTrip, documentFromSample } from '../services/trips';
+import {
+  blankDocument,
+  createTrip,
+  documentFromSample,
+  profileConstraints,
+  withOwnerPrefs,
+} from '../services/trips';
 import { withIdempotency } from '../services/idempotency';
 import { commitRevision, headOf, validateDocument } from '../services/revisions';
 import { emit } from '../services/outbox';
@@ -36,9 +42,16 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
       body,
       async () => {
         let doc: PlanDocument;
-        if (body.source === 'sample') doc = documentFromSample(body.sampleId, user.name);
-        else if (body.source === 'blank') doc = blankDocument({ ...body, ownerName: user.name });
-        else doc = { ...validateDocument(body.document), sample: false };
+        const prefs = await profileConstraints(db, user.id);
+        if (body.source === 'sample')
+          doc = withOwnerPrefs(documentFromSample(body.sampleId, user.name), prefs, {
+            override: true,
+          });
+        else if (body.source === 'blank')
+          doc = withOwnerPrefs(blankDocument({ ...body, ownerName: user.name }), prefs, {
+            override: true,
+          });
+        else doc = withOwnerPrefs({ ...validateDocument(body.document), sample: false }, prefs);
         const created = await createTrip(db, user, doc);
         return { status: 201, body: created };
       },
@@ -405,6 +418,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
               {
                 type: 'traveler.add',
                 traveler: {
+                  ...(await profileConstraints(db, user.id)),
                   id: result.travelerId,
                   name: body.name ?? user.name,
                   originPlaceId:

@@ -87,6 +87,50 @@ describe('identity and isolation (stage 4)', () => {
   });
 });
 
+describe('profile defaults (F08)', () => {
+  it('turns saved preferences into explicit constraints on new trips and when joining', async () => {
+    const pia = await user(h, 'Pia');
+    const p = as(h, pia);
+    expect(
+      (
+        await p.patch('/api/v1/me/profile', {
+          preferences: {
+            maxWalkMinPerDay: 45,
+            maxContinuousSittingMin: 120,
+            avoidOvernight: ['bus'],
+          },
+        })
+      ).status,
+    ).toBe(200);
+    const blank = (
+      await p.post('/api/v1/trips', {
+        source: 'blank',
+        title: 'Hills',
+        startDate: '2026-11-06',
+        days: 2,
+        zone: 'Asia/Kolkata',
+        currency: 'INR',
+      })
+    ).body;
+    const doc = (await p.get(`/api/v1/trips/${blank.tripId}/branches/${blank.branchId}`)).body
+      .document;
+    expect(doc.travelers[0]).toMatchObject({
+      name: 'Pia',
+      maxWalkMinPerDay: 45,
+      maxContinuousSittingMin: 120,
+      avoidOvernight: ['bus'],
+    });
+    // Joining someone else's trip carries the same defaults onto the new traveler.
+    const host = await user(h, 'Host');
+    const t = (await as(h, host).post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' }))
+      .body;
+    const inv = await as(h, host).post(`/api/v1/trips/${t.tripId}/invites`, { role: 'editor' });
+    const joined = (await p.post('/api/v1/invites/accept', { token: inv.body.token })).body;
+    const head = (await as(h, host).get(`/api/v1/trips/${t.tripId}/branches/${t.branchId}`)).body;
+    const me = head.document.travelers.find((x: { id: string }) => x.id === joined.travelerId);
+    expect(me).toMatchObject({ maxWalkMinPerDay: 45, avoidOvernight: ['bus'] });
+  });
+});
 describe('revisions, stale writes and idempotency (stage 8)', () => {
   it('commits, rejects stale writes with a recovery hint, replays idempotently and restores', async () => {
     const u = await user(h, 'Editor');
