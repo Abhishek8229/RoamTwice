@@ -12,3 +12,4 @@ export * from './ranking';
 export * from './expenses';
 export * from './commands';
 export * from './merge';
+export * from './intake';
