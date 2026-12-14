@@ -264,7 +264,15 @@ export function TripStudio({ tripId }: { tripId: string }) {
     );
   }
   if (!doc || !baseline || !trip.data || !head.data || !disrupted) return null;
-  const first = doc.places.find((p) => !p.private) ?? doc.places[0];
+  // Centre on where the trip actually happens: the place hosting the most stationary stops.
+  const counts = new Map<string, number>();
+  for (const e of doc.events)
+    if (e.placeId) counts.set(e.placeId, (counts.get(e.placeId) ?? 0) + 1);
+  const hubId = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const first =
+    doc.places.find((p) => p.id === hubId && !p.private) ??
+    doc.places.find((p) => !p.private) ??
+    doc.places[0];
   const others = socket.presence.filter(
     (p) => !trip.data!.members.find((m) => m.isMe && m.travelerId === p.travelerId),
   );
@@ -316,7 +324,7 @@ export function TripStudio({ tripId }: { tripId: string }) {
       onReset={sb.reset}
       initialView={{
         center: first?.lngLat ?? [77.2, 28.6],
-        zoom: doc.places.length > 3 ? 11.5 : 9,
+        zoom: doc.places.length > 3 ? 12.2 : 9,
       }}
       itineraryActions={actions}
       announce={

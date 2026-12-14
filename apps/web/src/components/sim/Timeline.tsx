@@ -168,7 +168,7 @@ export function Timeline({
               style={{ color: tr.color }}
             >
               <span className="size-2 rounded-full" style={{ background: tr.color }} aria-hidden />
-              {tr.name}
+              {tr.name.split(' ')[0]}
             </span>
             {result.events
               .filter((e) => visible(e) && e.attendees.includes(tr.id))
