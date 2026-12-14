@@ -9,6 +9,7 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   noExternal: [/^@roamtwice\//],
-  external: ['pg-native'],
+  // Every npm package stays external (resolved from node_modules at runtime); only workspace code is bundled.
+  external: [/^(?!@roamtwice\/)[a-z@][^:]*$/],
   loader: { '.json': 'json' },
 });

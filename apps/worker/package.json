@@ -13,6 +13,8 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "@roamtwice/db": "workspace:*",
     "@roamtwice/domain": "workspace:*",
     "@roamtwice/fixtures": "workspace:*",
@@ -20,7 +22,10 @@
     "bullmq": "^6.7.14",
     "dotenv": "^17.2.3",
     "ioredis": "^6.2.0",
-    "pino": "^10.4.0"
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "temporal-polyfill": "^1.0.9",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
