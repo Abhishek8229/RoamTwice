@@ -1,0 +1,46 @@
+{
+  "name": "@roamtwice/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Authoritative HTTP + WebSocket API: identity, access checks, revisions, commands, job admission.",
+  "scripts": {
+    "dev": "tsx watch --clear-screen=false src/index.ts",
+    "build": "tsup",
+    "start": "node dist/index.js",
+    "lint": "eslint src test",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run --passWithNoTests --exclude test/integration/**",
+    "test:integration": "vitest run -c vitest.integration.config.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
+    "@fastify/helmet": "^13.0.2",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/websocket": "^11.3.8",
+    "@roamtwice/contracts": "workspace:*",
+    "@roamtwice/db": "workspace:*",
+    "@roamtwice/domain": "workspace:*",
+    "@roamtwice/fixtures": "workspace:*",
+    "@roamtwice/simulation": "workspace:*",
+    "better-auth": "^1.7.30",
+    "bullmq": "^6.7.14",
+    "dotenv": "^17.2.3",
+    "fastify": "^5.12.9",
+    "ioredis": "^6.2.0",
+    "nodemailer": "^7.0.10",
+    "pino": "^10.4.0",
+    "prom-client": "^15.1.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/nodemailer": "^7.0.4",
+    "@types/ws": "^8.18.1",
+    "tsup": "^8.5.0",
+    "tsx": "^4.23.16",
+    "vitest": "^5.1.2",
+    "ws": "^8.18.3"
+  }
+}
