@@ -144,6 +144,10 @@ export async function buildServer(
   });
 
   app.get('/ws', { websocket: true }, async (socket, req) => {
+    // Buffer messages that arrive while the session is being checked (clients subscribe on open).
+    const early: string[] = [];
+    const hold = (d: unknown) => early.length < 20 && early.push(String(d));
+    socket.on('message', hold);
     const origin = req.headers.origin;
     if (origin && origin !== deps.env.NEXT_PUBLIC_APP_URL) {
       socket.close(4003, 'origin not allowed');
@@ -156,7 +160,8 @@ export async function buildServer(
       socket.close(4001, 'sign in required');
       return;
     }
-    deps.hub.attach(socket, { id: session.user.id, name: session.user.name });
+    socket.off('message', hold);
+    deps.hub.attach(socket, { id: session.user.id, name: session.user.name }, early);
   });
 
   healthRoutes(app, deps);
