@@ -11,3 +11,4 @@ apps/web/public/geo
 services/optimizer/.venv
 services/optimizer/uv.lock
 infra/terraform/**/.terraform
+results.sarif
