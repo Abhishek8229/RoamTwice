@@ -52,3 +52,4 @@ Thumbs.db
 .idea/
 .kiro/
 apps/web/public/maplibre/
+results.sarif
