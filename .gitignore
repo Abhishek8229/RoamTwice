@@ -51,3 +51,4 @@ Thumbs.db
 !.vscode/extensions.json
 .idea/
 .kiro/
+apps/web/public/maplibre/

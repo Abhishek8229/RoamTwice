@@ -2,28 +2,18 @@ packages:
   - apps/*
   - packages/*
 
-# Native/install scripts that are allowed to run (pnpm blocks others by default).
-minimumReleaseAgeExclude:
-  - '@typescript-eslint/eslint-plugin@8.76.0'
-  - '@typescript-eslint/parser@8.76.0'
-  - '@typescript-eslint/project-service@8.76.0'
-  - '@typescript-eslint/scope-manager@8.76.0'
-  - '@typescript-eslint/tsconfig-utils@8.76.0'
-  - '@typescript-eslint/type-utils@8.76.0'
-  - '@typescript-eslint/types@8.76.0'
-  - '@typescript-eslint/typescript-estree@8.76.0'
-  - '@typescript-eslint/utils@8.76.0'
-  - '@typescript-eslint/visitor-keys@8.76.0'
-  - prettier@3.10.3
-  - typescript-eslint@8.76.0
+# Dependencies whose install scripts may run (pnpm blocks all others).
+allowBuilds:
+  '@prisma/engines': true
+  prisma: true
+  esbuild: true
+  sharp: true
+  '@parcel/watcher': true
+  msgpackr-extract: true
+  ffmpeg-static: true
+  '@napi-rs/canvas': true
+  unrs-resolver: true
 
-onlyBuiltDependencies:
-  - '@prisma/engines'
-  - prisma
-  - esbuild
-  - sharp
-  - '@parcel/watcher'
-  - msgpackr-extract
-  - ffmpeg-static
-  - '@napi-rs/canvas'
-  - unrs-resolver
+minimumReleaseAgeExclude:
+  - ioredis@6.2.0
+  - '@types/react@19.3.4'
