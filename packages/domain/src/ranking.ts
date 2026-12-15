@@ -87,8 +87,11 @@ export interface RankedDestination {
   readonly feasible: boolean;
   readonly blockers: readonly Blocker[];
   readonly choices: readonly TravelerPlanChoice[];
+  /** With unknown fares or stay costs this is a lower bound (see costKnown). */
   readonly groupCostMinor: number | null;
   readonly maxPersonalMinor: number | null;
+  /** False when any fare or the stay cost is unknown: totals are lower bounds. */
+  readonly costKnown: boolean;
   readonly sharedMin: number;
   readonly arrivalSpreadMin: number;
   readonly fatigue: number;
@@ -128,13 +131,19 @@ function optionSummary(o: JourneyOption, zone: string) {
 }
 
 function scoreOf(r: RankedDestination, objective: Objective): number[] {
-  const cost = r.groupCostMinor ?? Number.MAX_SAFE_INTEGER;
-  const maxP = r.maxPersonalMinor ?? Number.MAX_SAFE_INTEGER;
+  // A lower bound is not a price: options with unknown costs never win a cost comparison.
+  const unknown = r.costKnown ? 0 : 1;
+  const cost = r.costKnown
+    ? (r.groupCostMinor ?? Number.MAX_SAFE_INTEGER)
+    : Number.MAX_SAFE_INTEGER;
+  const maxP = r.costKnown
+    ? (r.maxPersonalMinor ?? Number.MAX_SAFE_INTEGER)
+    : Number.MAX_SAFE_INTEGER;
   switch (objective) {
     case 'lowest_group_cost':
-      return [cost, -r.sharedMin];
+      return [unknown, r.groupCostMinor ?? Number.MAX_SAFE_INTEGER, -r.sharedMin];
     case 'lowest_max_personal':
-      return [maxP, cost];
+      return [unknown, r.maxPersonalMinor ?? Number.MAX_SAFE_INTEGER, cost];
     case 'most_shared_time':
       return [-r.sharedMin, cost];
     case 'least_fatigue':
@@ -287,6 +296,7 @@ function evaluateCandidate(req: RankRequest, c: DestinationCandidate): RankedDes
       choices: [],
       groupCostMinor: null,
       maxPersonalMinor: null,
+      costKnown: false,
       sharedMin: 0,
       arrivalSpreadMin: 0,
       fatigue: 0,
@@ -309,6 +319,7 @@ function evaluateCandidate(req: RankRequest, c: DestinationCandidate): RankedDes
       choices: [],
       groupCostMinor: null,
       maxPersonalMinor: null,
+      costKnown: false,
       sharedMin: 0,
       arrivalSpreadMin: 0,
       fatigue: 0,
@@ -360,6 +371,7 @@ function evaluateCandidate(req: RankRequest, c: DestinationCandidate): RankedDes
     choices: best.choices,
     groupCostMinor: groupCost,
     maxPersonalMinor: Math.max(...costs.map((x) => x ?? 0)),
+    costKnown: known && c.localCostPerPersonMinor !== null,
     sharedMin: best.sharedMin,
     arrivalSpreadMin: best.spread,
     fatigue: best.fatigue,

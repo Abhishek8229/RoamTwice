@@ -19,6 +19,38 @@ const rank = (
   );
 
 describe('multi-origin meeting optimisation (F05, scenario B)', () => {
+  it('never lets an option with unknown costs win on cost', () => {
+    // Make Mussoorie's fares unknown: its known part is now far cheaper than Rishikesh's total.
+    const unknownFares = GROUP_CANDIDATES.map((c) =>
+      c.id === 'mussoorie'
+        ? {
+            ...c,
+            options: c.options.map((o) => ({
+              ...o,
+              legs: o.legs.map((l) => ({ ...l, costMinor: null })),
+            })),
+          }
+        : c,
+    );
+    const r = rankDestinations(
+      {
+        travelers: GROUP_TRAVELERS,
+        interests: GROUP_INTERESTS,
+        objective: 'lowest_group_cost',
+        zone: GROUP_ZONE,
+      },
+      unknownFares,
+    );
+    const ms = r.find((x) => x.candidateId === 'mussoorie')!;
+    const rk = r.find((x) => x.candidateId === 'rishikesh')!;
+    expect(ms.costKnown).toBe(false);
+    expect(rk.costKnown).toBe(true);
+    expect(ms.groupCostMinor!).toBeLessThan(rk.groupCostMinor!);
+    expect(rk.rank).toBe(1);
+    expect(ms.rank).toBe(2);
+    expect(ms.unknowns.join(' ')).toMatch(/lower bound/);
+  });
+
   it('ranks feasible destinations and explains the infeasible one', () => {
     const r = rank();
     expect(r.filter((x) => x.feasible).map((x) => x.candidateId)).toEqual([
