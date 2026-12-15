@@ -113,6 +113,29 @@ body {
   animation: pulse-risk 1.6s ease-in-out infinite;
 }
 
+/* Live presence: another member's map cursor (initial in their colour) and timeline playhead. */
+.peer-pin {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px 999px 999px 2px;
+  background: var(--peer);
+  color: #0b1020;
+  font: 700 11px/1 var(--font-sans, system-ui);
+  box-shadow:
+    0 0 0 2px rgb(11 16 32 / 0.9),
+    0 4px 12px rgb(0 0 0 / 0.4);
+  transition: transform 300ms var(--ease-out);
+}
+.peer-head {
+  transition: transform 600ms var(--ease-out);
+}
+[data-motion='reduced'] .peer-pin,
+[data-motion='reduced'] .peer-head {
+  transition: none;
+}
+
 @keyframes rise {
   from {
     opacity: 0;

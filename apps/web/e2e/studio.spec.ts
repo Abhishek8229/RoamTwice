@@ -74,6 +74,12 @@ test('a second traveler joins by invite, sees live updates, and loses access whe
     timeout: 10_000,
   });
 
+  // Live cursors: the host selects a stop; the guest's timeline shows who is looking at it.
+  await pa.getByRole('button', { name: /^Host: Hawa Mahal,/ }).click();
+  await expect(
+    pb.getByRole('button', { name: /^Host: Hawa Mahal, .*Host is looking at this/ }),
+  ).toBeVisible({ timeout: 10_000 });
+
   // Removal: the guest is sent away and the API refuses further reads.
   const info = await (await a.request.get(`/api/v1/trips/${created.tripId}`)).json();
   const guest = info.members.find((m: { isMe: boolean; role: string }) => !m.isMe);

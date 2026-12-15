@@ -68,6 +68,17 @@ export interface SimulatorProps {
   extraTabs?: { id: string; label: string; content: React.ReactNode }[];
   itineraryActions?: Parameters<typeof Itinerary>[0]['actions'];
   announce?: string;
+  /** Live presence: other members' timeline/map cursors. */
+  peers?: readonly {
+    id: string;
+    name: string;
+    color: string;
+    t?: number;
+    selection?: string | null;
+  }[];
+  /** Called (throttled) when this member's playhead moves, and when their selection changes. */
+  onCursor?: (timeMs: number) => void;
+  onSelectionChange?: (eventId: string | null) => void;
 }
 
 export function Simulator(p: SimulatorProps) {
@@ -137,6 +148,42 @@ export function Simulator(p: SimulatorProps) {
   }, [clockStore]);
 
   useEffect(() => setPreviewing(null), [p.scenario, p.locks]);
+
+  // Share this member's playhead with the room: at most every 1.5 s, and only after it moves 1 min.
+  const onCursor = useRef(p.onCursor);
+  onCursor.current = p.onCursor;
+  useEffect(() => {
+    let last = -Infinity;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      timer = null;
+      const t = clockStore.getState().t;
+      if (Math.abs(t - last) < 60e3) return;
+      last = t;
+      onCursor.current?.(t);
+    };
+    const unsub = clockStore.subscribe(() => {
+      if (!timer) timer = setTimeout(flush, 1500);
+    });
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
+  }, [clockStore]);
+  const onSelectionChange = useRef(p.onSelectionChange);
+  onSelectionChange.current = p.onSelectionChange;
+  useEffect(() => onSelectionChange.current?.(selected), [selected]);
+  const peerPins = useMemo(
+    () =>
+      (p.peers ?? []).flatMap((x) => {
+        const ev = p.plan.events.find((e) => e.id === x.selection);
+        const place = p.plan.places.find((pl) => pl.id === (ev?.placeId ?? ev?.toPlaceId));
+        return place && !place.private
+          ? [{ id: x.id, name: x.name, color: x.color, lngLat: place.lngLat }]
+          : [];
+      }),
+    [p.peers, p.plan],
+  );
 
   const select = useCallback(
     (eventId: string) => {
@@ -281,6 +328,7 @@ export function Simulator(p: SimulatorProps) {
           <TripMap
             ref={mapRef}
             plan={p.plan}
+            peerPins={peerPins}
             index={index}
             clock={clockStore}
             selectedEventId={selected}
@@ -554,6 +602,7 @@ export function Simulator(p: SimulatorProps) {
             riskEventIds={riskEventIds}
             onSelect={select}
             focusDayId={dayFocus}
+            peers={p.peers}
           />
         </div>
       </section>

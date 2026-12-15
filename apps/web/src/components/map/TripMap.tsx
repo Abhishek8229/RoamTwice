@@ -6,6 +6,7 @@ import type {
   LngLatBoundsLike,
   Map as MLMap,
   MapLayerMouseEvent,
+  Marker,
   ErrorEvent,
 } from 'maplibre-gl';
 import type { Feature } from 'geojson';
@@ -35,6 +36,8 @@ interface Props {
   onUserMove?: () => void;
   onFallback?: (reason: string) => void;
   initialView?: { center: LngLat; zoom: number };
+  /** Other members' map cursors: where each is looking (their selected stop). */
+  peerPins?: readonly { id: string; name: string; color: string; lngLat: LngLat }[];
 }
 
 const MODE_COLOR: Record<string, string> = {
@@ -115,6 +118,43 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
       [Math.max(...lngs), Math.max(...lats)],
     ];
   };
+
+  // Live presence: one small labelled pin per other member at the stop they are looking at.
+  const pins = useRef(new Map<string, { marker: Marker; key: string }>());
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    const maplibregl = ensureMaplibre();
+    const want = new Map((props.peerPins ?? []).map((p) => [p.id, p]));
+    for (const [id, pin] of pins.current)
+      if (!want.has(id)) {
+        pin.marker.remove();
+        pins.current.delete(id);
+      }
+    for (const p of want.values()) {
+      const key = `${p.lngLat[0]},${p.lngLat[1]},${p.name},${p.color}`;
+      const have = pins.current.get(p.id);
+      if (have?.key === key) continue;
+      have?.marker.remove();
+      const el = document.createElement('div');
+      el.className = 'peer-pin';
+      el.setAttribute('role', 'img');
+      el.setAttribute('aria-label', `${p.name} is looking here`);
+      el.style.setProperty('--peer', p.color);
+      el.textContent = p.name.slice(0, 1).toUpperCase();
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [14, -6] })
+        .setLngLat(p.lngLat as [number, number])
+        .addTo(map);
+      pins.current.set(p.id, { marker, key });
+    }
+  }, [props.peerPins, ready]);
+  useEffect(() => {
+    const all = pins.current;
+    return () => {
+      for (const pin of all.values()) pin.marker.remove();
+      all.clear();
+    };
+  }, []);
 
   useImperativeHandle(ref, () => ({
     flyTo: (lngLat, zoom = 13) =>

@@ -280,9 +280,26 @@ export function TripStudio({ tripId }: { tripId: string }) {
     (p) => !trip.data!.members.find((m) => m.isMe && m.travelerId === p.travelerId),
   );
 
+  const colorOf = (travelerId?: string) =>
+    doc.travelers.find((t) => t.id === travelerId)?.color ?? '#e6ebf6';
+  const peers = others
+    .filter((p) => p.viewing === 'studio')
+    .map((p) => ({
+      id: p.clientId,
+      name: p.name,
+      color: colorOf(p.travelerId),
+      t: p.timeMs,
+      selection: p.selection ?? null,
+    }));
+
   return (
     <Simulator
       key={`${branchId}`}
+      peers={peers}
+      onCursor={(timeMs) => socket.sendCursor(timeMs)}
+      onSelectionChange={(selection) =>
+        branchId && socket.sendPresence({ branchId, viewing: 'studio', selection })
+      }
       plan={doc}
       baseline={baseline}
       disrupted={disrupted}

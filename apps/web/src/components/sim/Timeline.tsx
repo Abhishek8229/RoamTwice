@@ -15,6 +15,14 @@ interface Props {
   onSelect: (eventId: string) => void;
   /** Range shown; defaults to the trip span. */
   focusDayId?: string | null;
+  /** Other members' timeline cursors (their playhead and selected stop). */
+  peers?: readonly {
+    id: string;
+    name: string;
+    color: string;
+    t?: number;
+    selection?: string | null;
+  }[];
 }
 
 const KIND_COLOR: Record<string, string> = {
@@ -42,6 +50,7 @@ export function Timeline({
   riskEventIds,
   onSelect,
   focusDayId,
+  peers = [],
 }: Props) {
   const head = useRef<HTMLDivElement>(null);
   const scrub = useRef<HTMLDivElement>(null);
@@ -176,12 +185,13 @@ export function Timeline({
                 const left = Math.max(0, pct(e.start));
                 const width = Math.max(0.35, pct(Math.max(e.end, e.start + 60e3)) - left);
                 const isRisk = risk.has(e.id) || e.status === 'missed' || e.status === 'closed';
+                const watcher = peers.find((x) => x.selection === e.id);
                 return (
                   <button
                     key={e.id}
                     type="button"
                     title={`${e.title} · ${fmtClock(e.start, plan.zone)}–${fmtClock(e.end, plan.zone)}`}
-                    aria-label={`${tr.name}: ${e.title}, ${fmtClock(e.start, plan.zone)} to ${fmtClock(e.end, plan.zone)}${isRisk ? ', at risk' : ''}`}
+                    aria-label={`${tr.name}: ${e.title}, ${fmtClock(e.start, plan.zone)} to ${fmtClock(e.end, plan.zone)}${isRisk ? ', at risk' : ''}${watcher ? `, ${watcher.name} is looking at this` : ''}`}
                     onClick={() => {
                       onSelect(e.id);
                       clock.getState().seek(e.start);
@@ -198,6 +208,9 @@ export function Timeline({
                       left: 0,
                       width: `${width}%`,
                       transform: `translateX(${(left / Math.max(width, 0.0001)) * 100}%)`,
+                      ...(watcher && e.id !== selectedEventId
+                        ? { boxShadow: `0 0 0 2px ${watcher.color}` }
+                        : {}),
                     }}
                   >
                     <span className="truncate px-1">{width > 4 ? e.title : ''}</span>
@@ -231,6 +244,27 @@ export function Timeline({
               })}
           </div>
         ))}
+        {peers
+          .filter((x) => x.t !== undefined && x.t >= start && x.t <= end)
+          .map((x) => (
+            <div
+              key={x.id}
+              className="peer-head pointer-events-none absolute -top-8 bottom-0 left-0 w-px"
+              style={{
+                background: x.color,
+                transform: `translateX(${pct(x.t!)}cqw)`,
+                opacity: 0.85,
+              }}
+              aria-hidden
+            >
+              <span
+                className="absolute -top-1 left-1 whitespace-nowrap rounded px-1 text-[10px] font-bold text-ink-950"
+                style={{ background: x.color }}
+              >
+                {x.name.split(' ')[0]}
+              </span>
+            </div>
+          ))}
         <div
           ref={head}
           className="pointer-events-none absolute -top-8 bottom-0 left-0 w-0.5 bg-saffron shadow-[0_0_12px_rgba(255,193,69,0.9)]"
