@@ -14,7 +14,8 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import type { LngLat, PlanDocument } from '@roamtwice/domain';
 import { daylight, sceneAt, type PlaybackIndex, type Scene } from '@roamtwice/simulation';
 import { localStyle, OPENFREEMAP_STYLE, terrainSource } from '@/lib/map/style';
-import { usePrefs, useReducedMotion } from '@/lib/prefs';
+import { isSoftwareRenderer, usePrefs, useReducedMotion } from '@/lib/prefs';
+import { toast } from '@/components/ui/Toast';
 import type { ClockStore } from '@/lib/playback/clock';
 
 export interface TripMapHandle {
@@ -103,7 +104,7 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
   const propsRef = useRef(props);
   propsRef.current = props;
   const [ready, setReady] = useState(false);
-  const { lowPower, terrain, buildings, mapMode } = usePrefs();
+  const { lowPower, terrain, buildings, mapMode, graphicsAuto } = usePrefs();
   const reduced = useReducedMotion();
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
@@ -264,6 +265,7 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
       }
       addTripLayers(map);
       setReady(true);
+      adaptGraphics(map);
     });
     return () => {
       disposed = true;
@@ -274,6 +276,42 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapMode, lowPower, terrain, buildings]);
 
+  /**
+   * Automatic quality adaptation (brief section 16): on a software WebGL renderer, or when the
+   * first seconds of rendering run below ~20 fps, switch to light graphics (no terrain or 3D
+   * buildings, 1x pixel ratio, no antialiasing) and say so. Users can turn it back in Settings.
+   */
+  function adaptGraphics(map: MLMap) {
+    if (!graphicsAuto || lowPower) return;
+    const downgrade = (why: string) => {
+      // Rebuild the map outside MapLibre's own load/render callbacks.
+      setTimeout(() => usePrefs.getState().set({ lowPower: true, autoDowngraded: true }), 0);
+      toast(
+        `${why} Switched to light graphics for smoother playback (Settings to change).`,
+        'info',
+      );
+    };
+    const gl = map.painter?.context?.gl as WebGLRenderingContext | undefined;
+    if (gl && isSoftwareRenderer(gl)) return downgrade('This device draws maps without a GPU.');
+    const frames: number[] = [];
+    let last = performance.now();
+    let raf = 0;
+    const started = last;
+    const sample = (t: number) => {
+      frames.push(t - last);
+      last = t;
+      if (t - started < 3000 && mapRef.current === map) raf = requestAnimationFrame(sample);
+      else {
+        frames.sort((a, b) => a - b);
+        const median = frames[Math.floor(frames.length / 2)] ?? 0;
+        if (mapRef.current === map && frames.length > 10 && median > 50)
+          downgrade('Playback was running slowly.');
+      }
+    };
+    // Measure after the first tiles settle.
+    setTimeout(() => (raf = requestAnimationFrame(sample)), 1500);
+    map.once('remove', () => cancelAnimationFrame(raf));
+  }
   function addTripLayers(map: MLMap) {
     const empty = { type: 'FeatureCollection' as const, features: [] };
     map.addSource('trip-routes', { type: 'geojson', data: empty, lineMetrics: true });
@@ -497,6 +535,8 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
     const names = new Map(props.plan.travelers.map((t) => [t.id, t.name]));
     const draw = () => {
       pending = false;
+      // The map may have been replaced (quality change) between scheduling and drawing.
+      if (mapRef.current !== map || !map.isStyleLoaded()) return;
       const t = props.clock.getState().t;
       const scene: Scene = sceneAt(props.plan, index, t);
       const zoom = map.getZoom();

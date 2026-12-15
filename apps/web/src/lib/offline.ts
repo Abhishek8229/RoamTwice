@@ -199,13 +199,22 @@ export async function syncTrip(
  * offline. Browsers can satisfy repeat script loads from their memory cache without consulting the
  * service worker, so the worker alone may never see some chunks. Cache names match public/sw.js.
  */
-export async function warmOfflineAssets(): Promise<number> {
-  if (typeof window === 'undefined' || !('caches' in window)) return 0;
+export async function warmOfflineAssets(): Promise<boolean> {
+  if (typeof window === 'undefined' || !('caches' in window)) return false;
   const urls = new Set<string>();
   for (const s of Array.from(document.scripts)) if (s.src) urls.add(s.src);
   for (const l of Array.from(document.querySelectorAll<HTMLLinkElement>('link[href]')))
     if (/stylesheet|preload|modulepreload/.test(l.rel)) urls.add(l.href);
   for (const e of performance.getEntriesByType('resource')) urls.add(e.name);
+  // Production builds publish their full static asset list (apps/web/scripts/sw-manifest.mjs).
+  try {
+    const r = await fetch('/sw-assets.json', { cache: 'no-store' });
+    if (r.ok)
+      for (const a of ((await r.json()) as { assets: string[] }).assets)
+        urls.add(new URL(a, location.href).href);
+  } catch {
+    /* development server or offline: use what this page loaded */
+  }
   const statics = [...urls].filter((u) => {
     const url = new URL(u, location.href);
     return (
@@ -217,11 +226,11 @@ export async function warmOfflineAssets(): Promise<number> {
     const cache = await caches.open('roamtwice-static-v1');
     const have = new Set((await cache.keys()).map((r) => r.url));
     const missing = statics.filter((u) => !have.has(u));
-    await Promise.allSettled(missing.map((u) => cache.add(u)));
+    const results = await Promise.allSettled(missing.map((u) => cache.add(u)));
     const pages = await caches.open('roamtwice-pages-v1');
-    await pages.add(location.pathname).catch(() => undefined);
-    return missing.length;
+    await pages.add(location.pathname);
+    return results.every((r) => r.status === 'fulfilled');
   } catch {
-    return 0;
+    return false;
   }
 }

@@ -271,9 +271,15 @@ export default function SettingsPage() {
               <Switch
                 id="lp"
                 label="Low-power graphics"
-                description="Turns off terrain and 3D buildings, lowers resolution"
+                description={
+                  local.autoDowngraded && local.lowPower
+                    ? 'Turned on automatically because playback was slow on this device'
+                    : 'Turns off terrain and 3D buildings, lowers resolution'
+                }
                 checked={local.lowPower}
-                onChange={(v) => local.set({ lowPower: v })}
+                onChange={(v) =>
+                  local.set({ lowPower: v, graphicsAuto: false, autoDowngraded: false })
+                }
               />
               <Switch
                 id="tr"

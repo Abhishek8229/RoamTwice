@@ -69,6 +69,7 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [sharing, setSharing] = useState<string | null>(null);
+  const [offlineReady, setOfflineReady] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [learned, setLearned] = useState<PrefSuggestion[] | 'off' | null>(null);
   const [learning, setLearning] = useState(false);
@@ -97,7 +98,7 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
       const p = await api<OfflinePack>(`/api/v1/trips/${tripId}/offline-pack`);
       await savePack(p);
       setPack({ ...p, savedAt: Date.now() });
-      void warmOfflineAssets();
+      void warmOfflineAssets().then(setOfflineReady);
       setOnline(true);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
@@ -318,7 +319,8 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
           <h1 className="truncate font-display text-lg font-bold">{pack.title}</h1>
           <p className="text-xs text-ink-600">
             Revision {pack.revision.number} · saved {ageMin < 1 ? 'just now' : `${ageMin} min ago`}
-            {lastSync && `· synced ${clock(lastSync, pack.document.zone)}`}
+            {lastSync && ` · synced ${clock(lastSync, pack.document.zone)}`}
+            {offlineReady && ' · ready offline'}
           </p>
         </div>
         <span

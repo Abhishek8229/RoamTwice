@@ -14,6 +14,8 @@ test('travel mode reopens after an offline reload', async ({ page, context }) =>
   await expect(page.getByRole('status').filter({ hasText: 'Synced' })).toBeVisible({
     timeout: 20_000,
   });
+  // The page reports when everything it needs is in the offline caches.
+  await expect(page.getByText(/ready offline/)).toBeVisible({ timeout: 30_000 });
   // Wait until the service worker controls the page, then load once more so this page is cached.
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
@@ -21,9 +23,7 @@ test('travel mode reopens after an offline reload', async ({ page, context }) =>
       await new Promise((r) => navigator.serviceWorker.addEventListener('controllerchange', r));
   });
   await page.reload();
-  await expect(page.getByRole('status').filter({ hasText: 'Synced' })).toBeVisible({
-    timeout: 20_000,
-  });
+  await expect(page.getByText(/ready offline/)).toBeVisible({ timeout: 30_000 });
 
   await context.setOffline(true);
   await page.reload();

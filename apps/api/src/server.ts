@@ -120,7 +120,14 @@ export async function buildServer(
   app.route({
     method: ['GET', 'POST'],
     url: '/api/auth/*',
-    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+    // Credential endpoints are strict per IP. Session reads happen on every page load and many
+    // travelers can share one address (campus, office, mobile carrier NAT), so they get more room.
+    config: {
+      rateLimit: {
+        max: (req: { url: string }) => (req.url.startsWith('/api/auth/get-session') ? 600 : 60),
+        timeWindow: '1 minute',
+      },
+    },
     async handler(req, reply) {
       const url = new URL(req.url, deps.env.NEXT_PUBLIC_APP_URL);
       const headers = fromNodeHeaders(req.headers);

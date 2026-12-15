@@ -35,6 +35,34 @@ describe('identity and isolation (stage 4)', () => {
     ).toBe(404);
   });
 
+  it('limits credential attempts per address but not session reads from a shared network', async () => {
+    const reads = [];
+    for (let i = 0; i < 80; i++)
+      reads.push(
+        (
+          await h.app.inject({
+            method: 'GET',
+            url: '/api/auth/get-session',
+            remoteAddress: '10.9.9.1',
+          })
+        ).statusCode,
+      );
+    expect(reads.filter((s) => s === 429)).toHaveLength(0);
+    const tries = [];
+    for (let i = 0; i < 65; i++)
+      tries.push(
+        (
+          await h.app.inject({
+            method: 'POST',
+            url: '/api/auth/sign-in/email',
+            remoteAddress: '10.9.9.2',
+            headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
+            payload: { email: 'nobody@example.test', password: 'wrong-password-123' },
+          })
+        ).statusCode,
+      );
+    expect(tries.filter((s) => s === 429).length).toBeGreaterThan(0);
+  });
   it('requires email verification before a session exists', async () => {
     const headers = { origin: 'http://localhost:3000', 'content-type': 'application/json' };
     const email = `unverified-${Date.now()}@example.test`;
