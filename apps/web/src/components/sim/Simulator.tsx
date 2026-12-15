@@ -272,7 +272,8 @@ export function Simulator(p: SimulatorProps) {
     <Tabs.Root value={tab} onValueChange={setTab} className="flex h-full min-h-0 flex-col">
       <Tabs.List
         aria-label="Trip panels"
-        className="flex shrink-0 flex-wrap gap-1 border-b border-white/8 px-3 pb-2"
+        // One scrollable row: nine wrapped tabs used to take three rows of a short panel.
+        className="flex shrink-0 snap-x gap-1 overflow-x-auto overscroll-x-contain border-b border-white/8 px-3 pb-2 [scrollbar-width:thin]"
       >
         {[
           { id: 'whatif', label: 'What if' },
@@ -284,7 +285,7 @@ export function Simulator(p: SimulatorProps) {
           <Tabs.Trigger
             key={t.id}
             value={t.id}
-            className="h-9 shrink-0 rounded-pill px-3 text-sm font-semibold text-ink-300 transition-colors hover:text-white data-[state=active]:bg-white data-[state=active]:text-ink-950"
+            className="h-9 shrink-0 snap-start whitespace-nowrap rounded-pill px-3 text-sm font-semibold text-ink-300 transition-colors hover:text-white data-[state=active]:bg-white data-[state=active]:text-ink-950"
           >
             {t.label}
           </Tabs.Trigger>
