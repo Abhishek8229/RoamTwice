@@ -126,6 +126,7 @@ describe('profile defaults (F08)', () => {
           preferences: {
             maxWalkMinPerDay: 45,
             maxContinuousSittingMin: 120,
+            restMinPerDay: 75,
             avoidOvernight: ['bus'],
           },
         })
@@ -147,8 +148,23 @@ describe('profile defaults (F08)', () => {
       name: 'Pia',
       maxWalkMinPerDay: 45,
       maxContinuousSittingMin: 120,
+      restMinPerDay: 75,
       avoidOvernight: ['bus'],
     });
+    // Generated itineraries keep the planner's daily free time as a rest stop.
+    const gen = (
+      await p.post('/api/v1/itineraries/generate', {
+        destinationId: 'rishikesh',
+        startDate: '2027-03-05',
+        days: 2,
+        styles: ['balanced'],
+      })
+    ).body;
+    const rests = gen.alternatives[0].plan.events.filter(
+      (e: { kind: string }) => e.kind === 'rest',
+    );
+    expect(rests.length).toBeGreaterThan(0);
+    expect(rests.every((e: { durationMin: number }) => e.durationMin === 75)).toBe(true);
     // Joining someone else's trip carries the same defaults onto the new traveler.
     const host = await user(h, 'Host');
     const t = (await as(h, host).post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' }))
@@ -627,6 +643,112 @@ describe('collaboration, roles and privacy (F04)', () => {
     expect(ok.status).toBe(200);
     expect(ok.body.finalized).toBe(true);
   });
+
+  it('applies decision rules: proposals, version-bound branch votes and a named final approver', async () => {
+    const owner = await user(h, 'Decider');
+    const org = await user(h, 'Co-organizer');
+    const ed = await user(h, 'Voter');
+    const o = as(h, owner);
+    const t = (await o.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const T = `/api/v1/trips/${t.tripId}`;
+    for (const [u, role] of [
+      [org, 'organizer'],
+      [ed, 'editor'],
+    ] as const) {
+      const inv = await o.post(`${T}/invites`, { role });
+      expect(
+        (await as(h, u).post('/api/v1/invites/accept', { token: inv.body.token })).status,
+      ).toBe(200);
+    }
+    const info = (await o.get(T)).body;
+    const memberOf = (name: string) =>
+      info.members.find((m: { name: string }) => m.name === name).id as string;
+
+    // Only an owner or organizer can be the final approver.
+    expect((await o.patch(T, { finalApproverMemberId: memberOf('Voter') })).status).toBe(400);
+    expect(
+      (
+        await o.patch(T, {
+          decisionRule: 'majority_then_organizer',
+          finalApproverMemberId: memberOf('Co-organizer'),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await o.get(T)).body.trip.finalApproverMemberId).toBe(memberOf('Co-organizer'));
+
+    // A destination proposal: votes need a real subject of the right kind.
+    const prop = await as(h, ed).post(`${T}/comments`, {
+      body: 'Udaipur instead?',
+      kind: 'destination',
+    });
+    expect(prop.status).toBe(201);
+    expect(
+      (await o.post(`${T}/votes`, { subjectType: 'proposal', subjectId: prop.body.id, value: 1 }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await o.post(`${T}/votes`, {
+          subjectType: 'destination',
+          subjectId: '00000000-0000-4000-8000-000000000000',
+          value: 1,
+        })
+      ).status,
+    ).toBe(404);
+    await o.post(`${T}/votes`, { subjectType: 'destination', subjectId: prop.body.id, value: 1 });
+    await as(h, ed).post(`${T}/votes`, {
+      subjectType: 'destination',
+      subjectId: prop.body.id,
+      value: -1,
+    });
+    const tally = (await o.get(`${T}/votes`)).body;
+    expect(tally.eligibleVoters).toBe(3);
+    const d = tally.items.find((x: { subjectId: string }) => x.subjectId === prop.body.id);
+    expect(d).toMatchObject({ up: 1, down: 1, pending: 1 });
+    const comments = (await o.get(`${T}/comments`)).body.items;
+    expect(comments.find((c: { id: string }) => c.id === prop.body.id).kind).toBe('destination');
+
+    // Branch votes bind to the revision reviewed and go stale after a change.
+    const b = `${T}/branches/${t.branchId}`;
+    const rev1 = (await o.get(b)).body.revision;
+    await as(h, ed).post(`${T}/votes`, {
+      subjectType: 'branch',
+      subjectId: t.branchId,
+      revisionId: rev1.id,
+      value: 1,
+    });
+    await o.post(`${b}/revisions`, {
+      baseRevision: rev1.number,
+      commands: [{ type: 'event.update', eventId: 'lunch', patch: { durationMin: 55 } }],
+    });
+    const after = (await o.get(`${T}/votes`)).body.items.find(
+      (x: { subjectId: string }) => x.subjectId === t.branchId,
+    );
+    expect(after).toMatchObject({ up: 0, stale: 1, pending: 3 });
+    expect(
+      (
+        await as(h, ed).post(`${T}/votes`, {
+          subjectType: 'branch',
+          subjectId: t.branchId,
+          revisionId: rev1.id,
+          value: 1,
+        })
+      ).status,
+    ).toBe(409);
+
+    // The owner is not the named approver, so only the co-organizer can finalise.
+    const rev2 = (await o.get(b)).body.revision;
+    for (const u of [owner, ed])
+      await as(h, u).post(`${T}/approvals`, { branchId: t.branchId, revisionId: rev2.id });
+    const denied = await o.post(`${T}/finalize`, { branchId: t.branchId, revisionId: rev2.id });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.message).toMatch(/Co-organizer is this trip's final approver/);
+    const ok = await as(h, org).post(`${T}/finalize`, {
+      branchId: t.branchId,
+      revisionId: rev2.id,
+    });
+    expect(ok.status).toBe(200);
+  });
 });
 
 describe('what-if and repair over the API (F03)', () => {
@@ -860,6 +982,37 @@ describe('public sharing and forks (F11)', () => {
     expect(forked.document.charges.every((c: { status: string }) => c.status === 'estimate')).toBe(
       true,
     );
+    // Forking onto new dates moves every day by the same offset and reports it.
+    const first = forked.document.days[0].date as string;
+    const later = new Date(Date.parse(`${first}T00:00:00Z`) + 10 * 864e5)
+      .toISOString()
+      .slice(0, 10);
+    const moved = await as(h, stranger).post(`/api/v1/public/plans/${pub.body.slug}/fork`, {
+      startDate: later,
+    });
+    expect(moved.status).toBe(201);
+    expect(moved.body.dates).toMatchObject({ from: later, shiftDays: 10 });
+    const movedDoc = (
+      await as(h, stranger).get(
+        `/api/v1/trips/${moved.body.tripId}/branches/${moved.body.branchId}`,
+      )
+    ).body.document;
+    expect(
+      movedDoc.days.map((d: { date: string }, i: number) =>
+        Math.round(
+          (Date.parse(`${d.date}T00:00:00Z`) -
+            Date.parse(`${forked.document.days[i].date}T00:00:00Z`)) /
+            864e5,
+        ),
+      ),
+    ).toEqual(forked.document.days.map(() => 10));
+    expect(
+      (
+        await as(h, stranger).post(`/api/v1/public/plans/${pub.body.slug}/fork`, {
+          startDate: '2027-02-30',
+        })
+      ).status,
+    ).toBe(422);
     expect((await o.del(`/api/v1/publications/${pub.body.id}`)).status).toBe(200);
     expect((await as(h, null).get(`/api/v1/public/plans/${pub.body.slug}`)).status).toBe(410);
     expect((await as(h, stranger).post(`/api/v1/public/plans/${pub.body.slug}/fork`)).status).toBe(

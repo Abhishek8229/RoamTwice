@@ -85,6 +85,8 @@ export interface Traveler {
   readonly maxContinuousSittingMin?: number;
   /** Comfortable walking minutes per day (F08). */
   readonly maxWalkMinPerDay?: number;
+  /** Free time wanted each day, as rest stops or gaps between stops (F08). */
+  readonly restMinPerDay?: number;
 }
 
 export interface Day {

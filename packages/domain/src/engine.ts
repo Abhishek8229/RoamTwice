@@ -1125,6 +1125,84 @@ function checkTravelerPreferences(
     }
     flush();
   }
+  // Meal breaks: a long day of stops with no meal for more than six hours gets a soft warning.
+  {
+    const MEAL_GAP_MIN = 360;
+    const byDay = new Map<string, ScheduledEvent[]>();
+    for (const e of scheduledMine) byDay.set(e.dayId, [...(byDay.get(e.dayId) ?? []), e]);
+    for (const [, evs] of byDay) {
+      if (evs.filter((e) => e.experience && e.kind !== 'meal').length < 2) continue;
+      const sorted = [...evs].sort((a, b) => a.start - b.start);
+      let since = sorted[0]!.start;
+      let stretch: ScheduledEvent[] = [];
+      let worst: { min: number; ids: string[] } | null = null;
+      const close = (at: number) => {
+        const min = Math.round((at - since) / MINUTE);
+        if (min > MEAL_GAP_MIN && (!worst || min > worst.min))
+          worst = { min, ids: stretch.filter((e) => e.experience).map((e) => e.id) };
+      };
+      for (const e of sorted) {
+        if (e.kind === 'meal') {
+          close(e.start);
+          since = e.end;
+          stretch = [];
+        } else stretch.push(e);
+      }
+      close(Math.max(...sorted.map((e) => e.end)));
+      const w = worst as { min: number; ids: string[] } | null;
+      if (w && w.ids.length)
+        issues.push(
+          mkIssue(
+            'R-PREF-MEAL',
+            'soft',
+            w.ids,
+            `${t.name} goes ${Math.floor(w.min / 60)} h ${w.min % 60} min without a meal break`,
+            {
+              travelerId: t.id,
+              required: MEAL_GAP_MIN,
+              available: w.min,
+              unit: 'min',
+              actions: [{ kind: 'jump', eventId: w.ids[0]! }],
+            },
+          ),
+        );
+    }
+  }
+  if (t.restMinPerDay) {
+    // Free time = rest stops plus idle gaps between this traveler's stops on that day.
+    const byDay = new Map<string, ScheduledEvent[]>();
+    for (const e of scheduledMine) byDay.set(e.dayId, [...(byDay.get(e.dayId) ?? []), e]);
+    for (const [, evs] of byDay) {
+      if (!evs.some((e) => e.experience)) continue;
+      const sorted = [...evs].sort((a, b) => a.start - b.start);
+      let free = 0;
+      let lastEnd = sorted[0]!.start;
+      for (const e of sorted) {
+        free += Math.max(0, e.start - lastEnd) / MINUTE;
+        if (e.kind === 'rest') free += e.durationMin;
+        lastEnd = Math.max(lastEnd, e.end);
+      }
+      free = Math.round(free);
+      if (free < t.restMinPerDay) {
+        const ids = sorted.filter((e) => e.experience).map((e) => e.id);
+        issues.push(
+          mkIssue(
+            'R-PREF-REST',
+            'soft',
+            ids,
+            `${t.name} gets ${free} min of free time on this day (wants ${t.restMinPerDay} min)`,
+            {
+              travelerId: t.id,
+              required: t.restMinPerDay,
+              available: free,
+              unit: 'min',
+              actions: [{ kind: 'jump', eventId: ids[0]! }],
+            },
+          ),
+        );
+      }
+    }
+  }
   if (t.maxWalkMinPerDay) {
     const byDay = new Map<string, { min: number; ids: string[] }>();
     for (const e of scheduledMine) {

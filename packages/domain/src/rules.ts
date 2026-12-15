@@ -18,6 +18,8 @@ export const RULES = {
   'R-PREF-OVERNIGHT': { order: 40, title: 'Overnight travel restriction', category: 'preference' },
   'R-PREF-SITTING': { order: 41, title: 'Long uninterrupted sitting', category: 'preference' },
   'R-PREF-WALKING': { order: 42, title: 'Walking above comfort', category: 'preference' },
+  'R-PREF-REST': { order: 44, title: 'Less free time than wanted', category: 'preference' },
+  'R-PREF-MEAL': { order: 45, title: 'No meal break', category: 'preference' },
   'R-TIME-TRIMMED': { order: 43, title: 'Visit cut short by closing', category: 'time' },
   'R-EVID-FARE-UNKNOWN': { order: 50, title: 'Missing price', category: 'evidence' },
   'R-EVID-DURATION-UNKNOWN': { order: 51, title: 'Missing duration', category: 'evidence' },

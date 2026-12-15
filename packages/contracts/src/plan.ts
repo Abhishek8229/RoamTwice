@@ -93,6 +93,7 @@ export const TravelerSchema = z.object({
   avoidOvernightHard: z.boolean().optional(),
   maxContinuousSittingMin: z.number().int().positive().max(2000).optional(),
   maxWalkMinPerDay: z.number().int().positive().max(1440).optional(),
+  restMinPerDay: z.number().int().positive().max(600).optional(),
 });
 
 export const EventSchema = z.object({

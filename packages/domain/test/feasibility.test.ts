@@ -288,4 +288,52 @@ describe('feasibility rules (F06)', () => {
     const forA = redactIssues(r.issues, 'a');
     expect(forA[0]!.required).toBe(432100);
   });
+
+  it('meal breaks: more than six hours of stops without a meal is a soft issue', () => {
+    const long = [
+      e({ id: 's1', durationMin: 180 }),
+      e({ id: 's2', after: ['s1'], durationMin: 200 }),
+    ];
+    const r = evaluate(plan(long), { budgets: {} });
+    const meal = r.issues.filter((i) => i.ruleId === 'R-PREF-MEAL');
+    expect(meal).toHaveLength(2); // once per traveler
+    expect(meal[0]).toMatchObject({ severity: 'soft', required: 360, available: 380 });
+    expect(meal[0]!.message).toMatch(/6 h 20 min without a meal break/);
+    const withLunch = evaluate(
+      plan([
+        e({ id: 's1', durationMin: 180 }),
+        e({ id: 'lunch', kind: 'meal', after: ['s1'], durationMin: 45 }),
+        e({ id: 's2', after: ['lunch'], durationMin: 200 }),
+      ]),
+      { budgets: {} },
+    );
+    expect(withLunch.issues.some((i) => i.ruleId === 'R-PREF-MEAL')).toBe(false);
+  });
+
+  it('a daily rest preference flags days without enough free time and counts rest stops', () => {
+    const travelers = [
+      { id: 'a', name: 'A', originPlaceId: 'x', color: '#000', restMinPerDay: 60 },
+      { id: 'b', name: 'B', originPlaceId: 'x', color: '#000' },
+    ];
+    const busy = evaluate(
+      plan([e({ id: 's1' }), e({ id: 's2', after: ['s1'] })], [], { travelers }),
+      { budgets: {} },
+    );
+    const rest = busy.issues.filter((i) => i.ruleId === 'R-PREF-REST');
+    expect(rest).toHaveLength(1);
+    expect(rest[0]).toMatchObject({ travelerId: 'a', required: 60, available: 0 });
+    const calm = evaluate(
+      plan(
+        [
+          e({ id: 's1' }),
+          e({ id: 'nap', kind: 'rest', after: ['s1'], durationMin: 60 }),
+          e({ id: 's2', after: ['nap'] }),
+        ],
+        [],
+        { travelers },
+      ),
+      { budgets: {} },
+    );
+    expect(calm.issues.some((i) => i.ruleId === 'R-PREF-REST')).toBe(false);
+  });
 });

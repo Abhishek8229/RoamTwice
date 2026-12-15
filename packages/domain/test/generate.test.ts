@@ -68,6 +68,22 @@ const base = {
 };
 
 describe('deterministic itinerary generation (F01)', () => {
+  it('a traveler daily free-time preference keeps a rest stop and passes the rest rule', () => {
+    const [plain] = generateAlternatives(base, ['balanced']);
+    const [rested] = generateAlternatives(
+      { ...base, travelers: [{ id: 'me', name: 'Asha', restMinPerDay: 90 }, base.travelers[1]!] },
+      ['balanced'],
+    );
+    const rests = rested!.plan.events.filter((e) => e.kind === 'rest');
+    expect(plain!.plan.events.some((e) => e.kind === 'rest')).toBe(false);
+    expect(rests.length).toBeGreaterThan(0);
+    expect(rests.every((e) => e.durationMin === 90)).toBe(true);
+    expect(rests[0]!.provenance.note).toMatch(/traveler profile/);
+    expect(rested!.plan.travelers[0]!.restMinPerDay).toBe(90);
+    expect(rested!.evaluation.issues.some((i) => i.ruleId === 'R-PREF-REST')).toBe(false);
+    expect(rested!.metrics.stops).toBeLessThanOrEqual(plain!.metrics.stops);
+  });
+
   it('offers four distinct, validated alternatives without inventing prices', () => {
     const alts = generateAlternatives(base);
     expect(alts.map((a) => a.style)).toEqual(['balanced', 'relaxed', 'packed', 'budget']);

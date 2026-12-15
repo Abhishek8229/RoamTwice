@@ -229,6 +229,8 @@ export interface GenerateTraveler {
   readonly back?: JourneyOption;
   readonly maxWalkMinPerDay?: number;
   readonly maxContinuousSittingMin?: number;
+  /** Free time wanted each day (from the traveler's profile); the plan keeps a rest stop for it. */
+  readonly restMinPerDay?: number;
 }
 
 export interface GenerateRequest {
@@ -363,9 +365,12 @@ function buildItinerary(
       originPlaceId,
       ...(t.maxWalkMinPerDay ? { maxWalkMinPerDay: t.maxWalkMinPerDay } : {}),
       ...(t.maxContinuousSittingMin ? { maxContinuousSittingMin: t.maxContinuousSittingMin } : {}),
+      ...(t.restMinPerDay ? { restMinPerDay: t.restMinPerDay } : {}),
     };
   });
   const everyone = travelers.map((t) => t.id);
+  // Shared days keep enough rest for whoever wants the most free time.
+  const restMin = Math.max(R.restAfterLunchMin, ...req.travelers.map((t) => t.restMinPerDay ?? 0));
 
   // Score sights for this style and the group's interests.
   const interests = new Set([...req.interests, ...R.prefer]);
@@ -535,7 +540,7 @@ function buildItinerary(
       ? days.findIndex((x) => x.id === events.find((e) => e.id === 'meet-at-stay')!.dayId)
       : 0;
     const perSight = 60 * R.durationFactor + 30;
-    const usable = until - from - 60 - R.restAfterLunchMin;
+    const usable = until - from - 60 - restMin;
     // Before everyone has arrived there is no shared sightseeing.
     const quota =
       d < meetIdx
@@ -639,7 +644,7 @@ function buildItinerary(
           provenance: unknownPrice,
         });
         after = lunch.id;
-        if (R.restAfterLunchMin) {
+        if (restMin) {
           const rest: PlanEvent = {
             id: `${day.id}-rest`,
             dayId: day.id,
@@ -648,8 +653,12 @@ function buildItinerary(
             placeId: here.id,
             attendees: everyone,
             after: [after],
-            durationMin: R.restAfterLunchMin,
-            provenance: est('Rest time chosen by the relaxed style'),
+            durationMin: restMin,
+            provenance: est(
+              restMin > R.restAfterLunchMin
+                ? 'Rest time from a traveler profile (daily free time)'
+                : 'Rest time chosen by the relaxed style',
+            ),
           };
           events.push(rest);
           after = rest.id;

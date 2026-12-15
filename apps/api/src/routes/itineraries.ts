@@ -20,7 +20,8 @@ import {
   ORIGIN_CENTRES,
   catalogFor,
 } from '@roamtwice/fixtures';
-import type { AppDeps } from '../context';
+import { currentUser, type AppDeps } from '../context';
+import { profileConstraints } from '../services/trips';
 import { parse } from '../lib/http';
 
 const GenerateSchema = z
@@ -50,7 +51,7 @@ const GenerateSchema = z
  * F01 generation: a small set of validated alternatives built from real OpenStreetMap places.
  * Read-only (nothing is saved); the traveler picks one and creates a trip from it.
  */
-export function itineraryRoutes(app: FastifyInstance, _deps: AppDeps) {
+export function itineraryRoutes(app: FastifyInstance, deps: AppDeps) {
   app.get('/api/v1/itineraries/coverage', async () => ({
     attribution: CATALOG_ATTRIBUTION,
     generatedAt: CATALOG_GENERATED_AT,
@@ -120,6 +121,19 @@ export function itineraryRoutes(app: FastifyInstance, _deps: AppDeps) {
         days = days ?? 2;
         const names = body.travelers.length ? body.travelers : [{ name: 'Me' }];
         travelers = names.map((t, i) => ({ id: `t-${i + 1}`, name: t.name }));
+        // A signed-in planner's saved limits shape their own days (walking, sitting, free time).
+        const me = await currentUser(deps, req);
+        if (me) {
+          const p = await profileConstraints(deps.db, me.id);
+          travelers[0] = {
+            ...travelers[0]!,
+            ...(p.maxWalkMinPerDay ? { maxWalkMinPerDay: p.maxWalkMinPerDay } : {}),
+            ...(p.maxContinuousSittingMin
+              ? { maxContinuousSittingMin: p.maxContinuousSittingMin }
+              : {}),
+            ...(p.restMinPerDay ? { restMinPerDay: p.restMinPerDay } : {}),
+          };
+        }
       }
 
       const alts = generateAlternatives(
