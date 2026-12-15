@@ -56,6 +56,7 @@ export function blankDocument(input: {
         lngLat: [77.209, 28.6139],
         zone: input.zone,
         private: true,
+        ownerTravelerId: travelerId,
         provenance: { label: 'user_supplied', source: 'Default origin; edit in Trip Studio' },
       },
     ],

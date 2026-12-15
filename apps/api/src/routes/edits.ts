@@ -5,7 +5,7 @@ import { evaluate, proposeEdits, redactIssues, type EngineResult } from '@roamtw
 import { requireUser, type AppDeps } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
-import { loadPrivateInputs } from '../services/privacy';
+import { loadPrivateInputs, privateInputsFor } from '../services/privacy';
 import { headOf } from '../services/revisions';
 
 const PreviewSchema = z
@@ -41,7 +41,7 @@ export function editRoutes(app: FastifyInstance, deps: AppDeps) {
       if (head.number !== body.baseRevision)
         throw errors.stale({ headRevision: head.number, headRevisionId: head.id, branchId });
       const p = proposeEdits(doc, body.instruction);
-      const priv = await loadPrivateInputs(db, deps.cipher, tripId);
+      const priv = privateInputsFor(await loadPrivateInputs(db, deps.cipher, tripId), m.travelerId);
       const before = evaluate(doc, priv);
       const after = p.commands.length ? evaluate(p.after, priv) : before;
       // Issue text is redacted for this viewer: other people's private ceilings never leak.

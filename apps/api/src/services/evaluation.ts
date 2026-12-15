@@ -8,6 +8,7 @@ import {
   type RepairCandidate,
   type RepairOutcome,
 } from '@roamtwice/domain';
+import { privateInputsFor } from './privacy';
 
 /**
  * View models of engine output. These are the only shapes that leave the server; private
@@ -52,7 +53,8 @@ export function evaluateFor(
 ) {
   // Freshness is checked against the current hour, so a value that expires shows up as stale.
   const asOf = Math.floor(Date.now() / 3_600_000) * 3_600_000;
-  return resultView(evaluate(doc, priv, { asOf, ...opts }), viewerTravelerId, priv);
+  const applied = privateInputsFor(priv, viewerTravelerId);
+  return resultView(evaluate(doc, applied, { asOf, ...opts }), viewerTravelerId, priv);
 }
 
 function candidateView(

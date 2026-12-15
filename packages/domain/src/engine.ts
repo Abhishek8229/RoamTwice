@@ -1389,26 +1389,44 @@ export function sortIssues(issues: readonly Issue[]): Issue[] {
 
 /** Remove private detail from issues for a viewer who is not the affected traveler. */
 export function redactIssues(issues: readonly Issue[], viewerTravelerId: string | null): Issue[] {
-  // Redacted ids are positional: a hash of the original id would identify the traveler,
-  // because traveler ids are visible in the plan.
-  let n = 0;
-  return issues.map((i) => {
-    if (!i.private || (viewerTravelerId && i.travelerId === viewerTravelerId)) return i;
+  // Other travelers' private issues of one rule collapse into a single group issue placed after
+  // the viewer's own issues of that rule. Per-traveler ids, order or positions would identify
+  // whom they concern, because traveler ids are visible in the plan.
+  const kept: Issue[] = [];
+  const groups = new Map<string, Issue[]>();
+  for (const i of issues) {
+    if (!i.private || (viewerTravelerId && i.travelerId === viewerTravelerId)) kept.push(i);
+    else groups.set(i.ruleId, [...(groups.get(i.ruleId) ?? []), i]);
+  }
+  const grouped: Issue[] = [...groups.entries()].map(([ruleId, list]) => {
+    const n = list.length;
+    const actions = new Map<string, IssueAction>();
+    for (const a of list.flatMap((x) => x.actions))
+      if (a.kind === 'repair') actions.set(JSON.stringify(a), a);
     return {
-      id: `${i.ruleId}:redacted:${++n}`,
-      ruleId: i.ruleId,
-      severity: i.severity,
-      eventIds: i.eventIds,
+      id: `${ruleId}:redacted`,
+      ruleId: ruleId as RuleId,
+      severity: list[0]!.severity,
+      eventIds: [...new Set(list.flatMap((x) => x.eventIds))].sort(),
       message:
-        i.ruleId === 'R-BUDGET-CEILING'
-          ? 'A traveler’s private budget is exceeded by this plan'
-          : 'A traveler’s private constraint is affected',
-      actions: i.actions.filter((a) => a.kind === 'repair'),
+        ruleId === 'R-BUDGET-CEILING'
+          ? n === 1
+            ? 'A traveler’s private budget is exceeded by this plan'
+            : `${n} travelers’ private budgets are exceeded by this plan`
+          : n === 1
+            ? 'A traveler’s private constraint is affected'
+            : `${n} travelers’ private constraints are affected`,
+      actions: [...actions.values()],
       private: true,
     };
   });
+  // Stable sort by severity and rule only, so group placement never depends on hidden ids.
+  return [...kept, ...grouped].sort(
+    (a, b) =>
+      SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
+      RULES[a.ruleId].order - RULES[b.ruleId].order,
+  );
 }
-
 export function eventById(result: EngineResult, id: string): ScheduledEvent | undefined {
   return result.events.find((e) => e.id === id);
 }

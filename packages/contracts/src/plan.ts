@@ -80,6 +80,7 @@ export const PlaceSchema = z.object({
     .optional(),
   outdoor: z.boolean().optional(),
   private: z.boolean().optional(),
+  ownerTravelerId: z.string().max(120).optional(),
   provenance: ProvenanceSchema,
 });
 

@@ -538,7 +538,7 @@ describe('collaboration, roles and privacy (F04)', () => {
     expect(head.evaluation.inputHash).toBeUndefined();
     const red = head.evaluation.issues.filter((i: { private?: boolean }) => i.private);
     expect(red.length).toBeGreaterThan(0);
-    for (const i of red) expect(i.id).toMatch(/:redacted:\d+$/);
+    for (const i of red) expect(i.id).toMatch(/:redacted$/);
 
     // Cutting another traveler's budget in a what-if is refused; your own or the group's is fine.
     const probe = (participantId?: string) =>
@@ -743,6 +743,8 @@ describe('collaboration, roles and privacy (F04)', () => {
     const memberOf = (name: string) =>
       info.members.find((m: { name: string }) => m.name === name).id as string;
 
+    // Only the owner defines the decision rule and the approver.
+    expect((await as(h, org).patch(T, { decisionRule: 'unanimous' })).status).toBe(403);
     // Only an owner or organizer can be the final approver.
     expect((await o.patch(T, { finalApproverMemberId: memberOf('Voter') })).status).toBe(400);
     expect(
@@ -815,6 +817,11 @@ describe('collaboration, roles and privacy (F04)', () => {
       ).status,
     ).toBe(409);
 
+    // Nobody but the owner can demote the named approver to get around them.
+    const approverMember = memberOf('Co-organizer');
+    expect(
+      (await as(h, ed).patch(`${T}/members/${approverMember}`, { role: 'editor' })).status,
+    ).toBe(403);
     // The owner is not the named approver, so only the co-organizer can finalise.
     const rev2 = (await o.get(b)).body.revision;
     for (const u of [owner, ed])

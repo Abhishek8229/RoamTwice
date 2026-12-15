@@ -129,7 +129,8 @@ export const PerturbationSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('charge.increase'),
     chargeId: z.string().max(120),
-    pct: z.number().min(0).max(500),
+    // Whole percents: fractional steps gave a paisa-level probe against private ceilings.
+    pct: z.number().int().min(0).max(500),
   }),
   z.object({ type: z.literal('transport.missed'), eventId: z.string().max(120) }),
 ]);

@@ -14,7 +14,7 @@ import {
 import { requireUser, type AppDeps } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
-import { loadPrivateInputs } from '../services/privacy';
+import { loadPrivateInputs, privateInputsFor } from '../services/privacy';
 import { headOf } from '../services/revisions';
 
 const CropSchema = z.object({
@@ -51,7 +51,7 @@ export function recapRoutes(app: FastifyInstance, deps: AppDeps) {
       trip.lastOpenedBranch ??
       (await db.branch.findFirstOrThrow({ where: { tripId, kind: 'main' } })).id;
     const { doc } = await headOf(db, tripId, branchId);
-    const priv = await loadPrivateInputs(db, deps.cipher, tripId);
+    const priv = privateInputsFor(await loadPrivateInputs(db, deps.cipher, tripId), m.travelerId);
     const result = evaluate(doc as PlanDocument, priv);
     const actuals = await db.actualEvent.findMany({
       where: { tripId },

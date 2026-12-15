@@ -62,7 +62,12 @@ export function createProcessors(deps: JobDeps) {
           .filter((r) => r.budgetCipher)
           .map((r) => [
             r.travelerId,
-            { amountMinor: Number(decrypt(r.budgetCipher!)), currency: r.currency },
+            // Stress summaries are visible to every member: ceilings at ₹1,000 resolution (the
+            // same rounding the API applies to other travelers' ceilings), never exact.
+            {
+              amountMinor: Math.floor(Number(decrypt(r.budgetCipher!)) / 100_000) * 100_000,
+              currency: r.currency,
+            },
           ]),
       ),
     };

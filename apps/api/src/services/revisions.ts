@@ -2,6 +2,7 @@ import { errors, HttpError, PlanDocumentSchema } from '@roamtwice/contracts';
 import type { Db, Prisma } from '@roamtwice/db';
 import {
   applyCommands,
+  canonicalJson,
   CommandError,
   ENGINE_VERSION,
   hashOf,
@@ -10,6 +11,7 @@ import {
 } from '@roamtwice/domain';
 import { atLeast, type Membership } from '../lib/access';
 import { emit } from './outbox';
+import { privatePlaceOwner } from './privacy';
 
 type Tx = Prisma.TransactionClient;
 
@@ -74,41 +76,43 @@ export function authorizeCommands(m: Membership, commands: readonly PlanCommand[
 }
 
 /**
- * A traveler's private place (their home or starting point) can only be changed or removed by
- * that traveler, whatever their role, and nobody can make someone else's place public.
- * (There is no place.remove command; removing a traveler is an organiser action.)
+ * Private places (a traveler's home or starting point) may only be changed by the traveler they
+ * belong to, whatever their role, and no traveler may be pointed at someone else's private
+ * place, which would reveal it to them. Checked on the document diff, so every write path
+ * (edits, merges, restores, repairs) is covered.
  */
-export function guardPrivatePlaces(
-  doc: PlanDocument,
-  commands: readonly PlanCommand[],
-  actorTravelerId: string,
+export function guardPrivateChanges(
+  before: PlanDocument,
+  after: PlanDocument,
+  actorTravelerId: string | null,
 ): void {
-  const own = new Set(
-    doc.travelers.filter((t) => t.id === actorTravelerId).map((t) => t.originPlaceId),
-  );
-  const isPrivate = new Set(doc.places.filter((p) => p.private).map((p) => p.id));
-  for (const c of commands) {
-    // Pointing your traveler at someone else's private place would reveal it to you.
-    const target =
-      c.type === 'traveler.update'
-        ? { self: c.travelerId, origin: c.patch.originPlaceId }
-        : c.type === 'traveler.add'
-          ? { self: c.traveler.id, origin: c.traveler.originPlaceId }
-          : null;
-    if (target?.origin && isPrivate.has(target.origin)) {
-      const { self, origin } = target;
-      if (doc.travelers.some((t) => t.id !== self && t.originPlaceId === origin))
-        throw errors.forbidden('That starting point belongs to another traveler');
+  const deny = () => {
+    throw errors.forbidden('Only the traveler it belongs to can change a private place');
+  };
+  const afterPlaces = new Map(after.places.map((p) => [p.id, p]));
+  const afterTravelers = new Set(after.travelers.map((t) => t.id));
+  for (const p of before.places) {
+    if (!p.private) continue;
+    const owner = privatePlaceOwner(before, p.id);
+    if (owner && owner === actorTravelerId) continue;
+    const q = afterPlaces.get(p.id);
+    // Dropping the place is allowed only together with the traveler it belongs to.
+    if (!q) {
+      if (owner && afterTravelers.has(owner)) deny();
+      continue;
     }
-    if (c.type !== 'place.update') continue;
-    if (own.has(c.placeId)) continue;
-    if (isPrivate.has(c.placeId))
-      throw errors.forbidden('Only the traveler it belongs to can change a private place');
-    if (c.patch.private === false)
-      throw errors.forbidden('Only the traveler it belongs to can change a private place');
+    if (canonicalJson(q) !== canonicalJson(p)) deny();
+  }
+  const beforeOrigin = new Map(before.travelers.map((t) => [t.id, t.originPlaceId]));
+  for (const t of after.travelers) {
+    if (beforeOrigin.get(t.id) === t.originPlaceId) continue;
+    const place = afterPlaces.get(t.originPlaceId);
+    if (!place?.private) continue;
+    const existed = before.places.some((p) => p.id === place.id);
+    const owner = existed ? privatePlaceOwner(before, place.id) : (place.ownerTravelerId ?? t.id);
+    if (owner !== t.id) throw errors.forbidden('That starting point belongs to another traveler');
   }
 }
-
 export async function lockBranch(tx: Tx, tripId: string, branchId: string) {
   const rows = await tx.$queryRaw<
     { id: string; headRevisionId: string | null; archivedAt: Date | null }[]
@@ -160,6 +164,11 @@ export async function commitRevision(db: Db, input: CommitInput): Promise<Revisi
       throw err;
     }
     next = validateDocument(next);
+    const actor = await tx.tripMember.findFirst({
+      where: { tripId: input.tripId, userId: input.authorId, removedAt: null },
+      select: { travelerId: true },
+    });
+    guardPrivateChanges(head.document as unknown as PlanDocument, next, actor?.travelerId ?? null);
     const docHash = hashOf(next);
     const rev = await tx.revision.create({
       data: {

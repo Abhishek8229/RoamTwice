@@ -11,7 +11,7 @@ import { requireUser, type AppDeps } from '../context';
 import { atLeast, requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { emit } from '../services/outbox';
-import { loadPrivateInputs } from '../services/privacy';
+import { loadPrivateInputs, privateInputsFor } from '../services/privacy';
 import { headOf } from '../services/revisions';
 
 export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void) {
@@ -285,7 +285,8 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
     const body = parse(FinalizeSchema, req.body);
     const trip = await db.trip.findUniqueOrThrow({ where: { id: tripId } });
     if (trip.finalApproverId && trip.finalApproverId !== user.id) {
-      // The named approver makes the call while they are still an organizer on the trip.
+      // The named approver makes the call while they are still an organizer on the trip (only the
+      // owner can change their role or remove them).
       const named = await db.tripMember.findFirst({
         where: { tripId, userId: trip.finalApproverId, removedAt: null },
         include: { user: { select: { name: true } } },
@@ -308,7 +309,9 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
       where: { tripId, removedAt: null, role: { not: 'viewer' } },
       select: { userId: true },
     });
-    const approvers = new Set(approvals.map((a) => a.userId));
+    // Only approvals from people who can still vote count (removed or demoted members do not).
+    const eligible = new Set(voters.map((v) => v.userId));
+    const approvers = new Set(approvals.map((a) => a.userId).filter((id) => eligible.has(id)));
     approvers.add(user.id);
     const needed =
       trip.decisionRule === 'unanimous'
@@ -321,7 +324,8 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
         `This trip's rule needs ${needed} approvals of revision ${head.number}; ${approvers.size} so far`,
         { needed, have: approvers.size },
       );
-    const priv = await loadPrivateInputs(db, deps.cipher, tripId);
+    const me = await requireMember(db, tripId, user.id);
+    const priv = privateInputsFor(await loadPrivateInputs(db, deps.cipher, tripId), me.travelerId);
     const result = evaluate(doc, priv);
     const hard = result.issues.filter((i) => i.severity === 'hard').length;
     if (hard && !body.acknowledgeRisks)

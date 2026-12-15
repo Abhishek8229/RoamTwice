@@ -28,14 +28,8 @@ import { repairOutcomes, revisionsCommitted, staleWrites } from '../lib/metrics'
 import { evaluateFor, repairView } from '../services/evaluation';
 import { withIdempotency } from '../services/idempotency';
 import { emit } from '../services/outbox';
-import { loadPrivateInputs, sanitizeDocFor } from '../services/privacy';
-import {
-  authorizeCommands,
-  commitRevision,
-  guardPrivatePlaces,
-  headOf,
-  summarize,
-} from '../services/revisions';
+import { loadPrivateInputs, privateInputsFor, sanitizeDocFor } from '../services/privacy';
+import { authorizeCommands, commitRevision, headOf, summarize } from '../services/revisions';
 
 interface PreviewRecord {
   tripId: string;
@@ -83,7 +77,6 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
     const body = parse(CommitSchema, req.body);
     const commands = body.commands as unknown as PlanCommand[];
     authorizeCommands(m, commands);
-    guardPrivatePlaces((await headOf(db, tripId, branchId)).doc, commands, m.travelerId);
     try {
       const out = await withIdempotency(
         db,
@@ -401,20 +394,22 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
       if (head.number !== body.baseRevision)
         throw errors.stale({ headRevision: head.number, headRevisionId: head.id, branchId });
       const priv = await loadPrivateInputs(db, deps.cipher, tripId);
+      // Other travelers' ceilings at ₹1,000 resolution: repeated previews reveal no more than that.
+      const applied = privateInputsFor(priv, m.travelerId);
       const repairReq = {
         scenario: limitBudgetProbes(body.scenario as Perturbation[], m.travelerId),
         locks: body.locks,
         deadlineMs: 2000,
       };
-      let outcome = findRepairs(doc, priv, repairReq);
+      let outcome = findRepairs(doc, applied, repairReq);
       // Large searches the engine could not finish exhaustively may ask the optional solver.
       // Its proposal is adopted only if the engine confirms it is feasible and better.
       let solver: { used: boolean; adopted?: boolean; reason: string } | undefined;
       if (!outcome.exhaustive && outcome.status !== 'not_needed' && deps.optimizer) {
         try {
-          const r = await deps.optimizer.solve(solverProblem(doc, priv, repairReq));
+          const r = await deps.optimizer.solve(solverProblem(doc, applied, repairReq));
           if (r.lever_ids.length) {
-            const w = withSolverProposal(doc, priv, repairReq, outcome, r.lever_ids);
+            const w = withSolverProposal(doc, applied, repairReq, outcome, r.lever_ids);
             outcome = w.outcome;
             solver = { used: true, adopted: w.adopted, reason: w.reason };
           } else solver = { used: true, adopted: false, reason: `solver: ${r.status}` };

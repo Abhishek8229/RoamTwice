@@ -64,6 +64,8 @@ export interface Place {
   readonly outdoor?: boolean;
   /** Private places (homes) are never included in shared or public payloads. */
   readonly private?: boolean;
+  /** The traveler a private place belongs to; only they see it exactly or may change it. */
+  readonly ownerTravelerId?: string;
   readonly provenance: Provenance;
 }
 
