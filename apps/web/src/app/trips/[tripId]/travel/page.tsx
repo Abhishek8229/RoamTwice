@@ -17,11 +17,13 @@ import {
   Timer,
   Wallet,
   Radio,
+  Sparkles,
   X,
 } from 'lucide-react';
 import type { ScheduledEvent } from '@roamtwice/domain';
 import { Badge, Button, Card, Slider, Spinner } from '@/components/ui/primitives';
 import { toast } from '@/components/ui/Toast';
+import { PreferenceSuggestions, type PrefSuggestion } from '@/components/PreferenceSuggestions';
 import { api, ApiError, newId } from '@/lib/api';
 import { useSession } from '@/lib/auth-client';
 import { clock, dateLabel, dur, inr, relativeMinutes } from '@/lib/format';
@@ -57,7 +59,9 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
   const [note, setNote] = useState('');
   const [sharing, setSharing] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-
+  const [learned, setLearned] = useState<PrefSuggestion[] | 'off' | null>(null);
+  const [learning, setLearning] = useState(false);
+  const [deciding, setDeciding] = useState<string | null>(null);
   useEffect(() => {
     const iv = setInterval(() => setNow(Date.now()), 30_000);
     const on = () => setOnline(true);
@@ -154,6 +158,7 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
     ...(pack?.actuals ?? []).map((a) => a.eventId),
     ...queue.filter((q) => q.type.startsWith('actual.')).map((q) => String(q.payload.eventId)),
   ]);
+  const myRecords = (pack?.actuals ?? []).filter((a) => a.travelerId === me && a.eventId).length;
   const current = mine.find((e) => e.start <= t && t < e.end);
   const next = mine.find((e) => e.start > t);
   const missed = mine.filter((e) => e.end < t && e.experience && !done.has(e.id)).slice(-2);
@@ -178,6 +183,47 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
       'ok',
     );
     if (navigator.onLine) await sync();
+  };
+
+  const learn = async () => {
+    setLearning(true);
+    try {
+      const r = await api<{ personalization: boolean; suggestions: PrefSuggestion[] }>(
+        `/api/v1/trips/${tripId}/me/learn`,
+        { method: 'POST', json: {} },
+      );
+      setLearned(r.personalization ? r.suggestions : 'off');
+    } catch (e) {
+      toast((e as Error).message, 'risk');
+    } finally {
+      setLearning(false);
+    }
+  };
+  const decide = async (id: string, decision: 'accept' | 'decline') => {
+    setDeciding(id);
+    try {
+      await api(`/api/v1/me/profile/suggestions/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        json: { decision },
+      });
+      setLearned((l) =>
+        Array.isArray(l)
+          ? l.map((s) =>
+              s.id === id ? { ...s, status: decision === 'accept' ? 'accepted' : 'declined' } : s,
+            )
+          : l,
+      );
+      toast(
+        decision === 'accept'
+          ? 'Saved to your profile. New trips will use it.'
+          : 'Dismissed. Your profile is unchanged.',
+        'ok',
+      );
+    } catch (e) {
+      toast((e as Error).message, 'risk');
+    } finally {
+      setDeciding(null);
+    }
   };
 
   const startSharing = async () => {
@@ -676,6 +722,51 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
           </ol>
         </section>
 
+        {(now > tripEnd || myRecords > 0) && (
+          <Card className="!border-black/10 !bg-white text-ink-950 print:hidden">
+            <h3 className="flex items-center gap-2 font-semibold">
+              <Sparkles className="size-4" /> Learn from this trip
+            </h3>
+            <p className="mt-1 text-sm text-ink-700">
+              Compares your plan with the {myRecords} check-in{myRecords === 1 ? '' : 's'}, skips
+              and delays you recorded and proposes specific profile changes. Nothing is saved unless
+              you accept it.
+            </p>
+            {learned === null ? (
+              <Button
+                className="mt-3"
+                size="sm"
+                variant="light"
+                busy={learning}
+                disabled={!online || myRecords === 0}
+                onClick={learn}
+              >
+                {online ? 'Suggest profile updates' : 'Available when you reconnect'}
+              </Button>
+            ) : learned === 'off' ? (
+              <p className="mt-2 text-sm">
+                Personalisation is off.{' '}
+                <Link href="/settings" className="font-semibold text-ember-600 underline">
+                  Turn it on in Settings
+                </Link>{' '}
+                to get suggestions.
+              </p>
+            ) : learned.some((s) => !s.status) ? (
+              <div className="mt-3">
+                <PreferenceSuggestions
+                  light
+                  items={learned}
+                  busyId={deciding}
+                  onDecide={(id, decision) => void decide(id, decision)}
+                />
+              </div>
+            ) : (
+              <p className="mt-2 text-sm text-ink-700">
+                No changes suggested — your recorded day matched your profile.
+              </p>
+            )}
+          </Card>
+        )}
         <div className="flex flex-wrap gap-2 print:hidden">
           <a
             href={`/api/v1/trips/${tripId}/calendar.ics`}

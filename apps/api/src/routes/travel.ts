@@ -1,7 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { errors, SyncSchema } from '@roamtwice/contracts';
 import type { Prisma } from '@roamtwice/db';
-import type { PlanDocument } from '@roamtwice/domain';
+import {
+  suggestPreferenceUpdates,
+  type LearnablePrefs,
+  type PlanDocument,
+} from '@roamtwice/domain';
 import { requireUser, type AppDeps } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
@@ -259,6 +263,70 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
   });
 
   // Location sharing: off by default, explicit expiry, obvious stop.
+  /**
+   * Post-trip learning (F08): compare this member's plan with what they recorded and queue specific
+   * preference suggestions on their profile. Nothing changes until they accept one in Settings.
+   */
+  app.post(`${T}/me/learn`, async (req) => {
+    const user = await requireUser(deps, req);
+    const { tripId } = req.params as { tripId: string };
+    const m = await requireMember(db, tripId, user.id);
+    const profile = await db.travelerProfile.upsert({
+      where: { userId: user.id },
+      create: { userId: user.id },
+      update: {},
+    });
+    if (!profile.personalization) return { personalization: false, suggestions: [] };
+    const branchId = await activeBranch(tripId);
+    const { doc } = await headOf(db, tripId, branchId);
+    const priv = await loadPrivateInputs(db, deps.cipher, tripId);
+    const evaluation = evaluateFor(doc, priv, m.travelerId);
+    const actuals = await db.actualEvent.findMany({
+      where: { tripId, travelerId: m.travelerId },
+      orderBy: { observedAt: 'asc' },
+    });
+    const prefs = (profile.preferences ?? {}) as LearnablePrefs;
+    const fresh = suggestPreferenceUpdates({
+      tripId,
+      travelerId: m.travelerId,
+      events: evaluation.events,
+      actuals: actuals.map((a) => ({
+        type: a.type,
+        eventId: a.eventId,
+        minutes: (a.payload as { minutes?: number } | null)?.minutes ?? null,
+      })),
+      current: prefs,
+    });
+    // One pending suggestion per field; a newer trip replaces an older pending one. A declined
+    // suggestion is remembered so the same trip never proposes it again.
+    const existing = (profile.suggestions ?? []) as {
+      id: string;
+      field: string;
+      status?: string;
+    }[];
+    const declined = new Set(existing.filter((s) => s.status === 'declined').map((s) => s.id));
+    const proposed = fresh.filter((f) => !declined.has(f.id));
+    const suggestions = [
+      ...existing.filter(
+        (s) => s.status === 'declined' || !proposed.some((f) => f.field === s.field),
+      ),
+      ...proposed,
+    ];
+    await db.travelerProfile.update({
+      where: { userId: user.id },
+      data: { suggestions: suggestions as unknown as Prisma.InputJsonValue },
+    });
+    await db.auditEvent.create({
+      data: {
+        actorId: user.id,
+        tripId,
+        action: 'profile.learn',
+        detail: { proposed: proposed.map((f) => f.field) },
+      },
+    });
+    return { personalization: true, suggestions: proposed };
+  });
+
   app.post(`${T}/location-grants`, async (req, reply) => {
     const user = await requireUser(deps, req);
     const { tripId } = req.params as { tripId: string };

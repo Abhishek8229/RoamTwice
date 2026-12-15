@@ -131,6 +131,55 @@ describe('profile defaults (F08)', () => {
     expect(me).toMatchObject({ maxWalkMinPerDay: 45, avoidOvernight: ['bus'] });
   });
 });
+describe('post-trip learning (F08)', () => {
+  it('proposes evidence-backed updates, saves only accepted ones and remembers declines', async () => {
+    const lea = await user(h, 'Lea');
+    const api = as(h, lea);
+    const t = (await api.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const at = '2027-02-14T05:10:00.000Z';
+    const cmd = (type: string, eventId: string, minutes?: number) => ({
+      type,
+      clientId: `${type}-${eventId}`.slice(0, 60),
+      payload: { eventId, observedAt: at, ...(minutes ? { minutes } : {}) },
+    });
+    const sync = await api.post(`/api/v1/trips/${t.tripId}/sync`, {
+      commands: [
+        cmd('actual.checkin', 'sat-amber'),
+        cmd('actual.checkin', 'sat-sunset'),
+        cmd('actual.skip', 'johari-bazaar'),
+        cmd('actual.skip', 'rooftop-cafe'),
+        cmd('actual.delay', 'sat-lunch', 30),
+        cmd('actual.delay', 'hawa-mahal', 45),
+      ],
+    });
+    expect(sync.body.receipts.every((r: { result: string }) => r.result === 'applied')).toBe(true);
+    const learned = await api.post(`/api/v1/trips/${t.tripId}/me/learn`, {});
+    const byField = Object.fromEntries(
+      learned.body.suggestions.map((s: { field: string; value: unknown }) => [s.field, s]),
+    );
+    expect(byField.pace.value).toBe('relaxed');
+    expect(byField.pace.reason).toContain('2 of 6'); // delayed stops count as recorded;
+    expect(byField.restMinPerDay.value).toBe(45);
+    // Nothing is saved until the traveler decides.
+    expect((await api.get('/api/v1/me')).body.profile.preferences).toEqual({});
+
+    await api.post(`/api/v1/me/profile/suggestions/${byField.pace.id}`, { decision: 'decline' });
+    await api.post(`/api/v1/me/profile/suggestions/${byField.restMinPerDay.id}`, {
+      decision: 'accept',
+    });
+    const me = (await api.get('/api/v1/me')).body.profile;
+    expect(me.preferences).toEqual({ restMinPerDay: 45 });
+    // Re-running the review does not re-propose what was declined.
+    const again = await api.post(`/api/v1/trips/${t.tripId}/me/learn`, {});
+    expect(again.body.suggestions.map((s: { field: string }) => s.field)).not.toContain('pace');
+
+    // Opting out stops learning and drops pending suggestions.
+    await api.patch('/api/v1/me/profile', { personalization: false });
+    const off = await api.post(`/api/v1/trips/${t.tripId}/me/learn`, {});
+    expect(off.body).toEqual({ personalization: false, suggestions: [] });
+    expect((await api.get('/api/v1/me')).body.profile.suggestions).toEqual([]);
+  });
+});
 describe('revisions, stale writes and idempotency (stage 8)', () => {
   it('commits, rejects stale writes with a recovery hint, replays idempotently and restores', async () => {
     const u = await user(h, 'Editor');

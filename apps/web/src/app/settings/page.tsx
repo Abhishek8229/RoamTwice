@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import type { Preferences } from '@roamtwice/contracts';
 import { AppShell, Field, inputClass, PageTitle } from '@/components/AppShell';
+import { PreferenceSuggestions, type PrefSuggestion } from '@/components/PreferenceSuggestions';
 import { Button, Card, ErrorNote, Spinner, Switch } from '@/components/ui/primitives';
 import { toast } from '@/components/ui/Toast';
 import { api } from '@/lib/api';
@@ -18,7 +19,7 @@ interface Me {
   profile: {
     preferences: Preferences;
     personalization: boolean;
-    suggestions: { id: string; field: string; value: unknown; reason: string }[];
+    suggestions: PrefSuggestion[];
   };
   activeSessions: number;
 }
@@ -144,6 +145,23 @@ export default function SettingsPage() {
                 }
               />
             </Field>
+            <Field
+              id="rest"
+              label="Daily slack (min)"
+              hint="Unplanned time kept free each day for rest or running late."
+            >
+              <input
+                id="rest"
+                type="number"
+                min={0}
+                max={600}
+                className={inputClass}
+                value={prefs.restMinPerDay ?? ''}
+                onChange={(e) =>
+                  set('restMinPerDay', e.target.value ? Number(e.target.value) : undefined)
+                }
+              />
+            </Field>
             <Field id="acc" label="Accommodation">
               <select
                 id="acc"
@@ -216,33 +234,14 @@ export default function SettingsPage() {
               </Button>
             </div>
           </form>
-          {me.data?.profile.suggestions.length ? (
+          {me.data?.profile.suggestions.some((s) => !s.status) ? (
             <div className="mt-4 space-y-2">
-              <h3 className="text-sm font-semibold">Suggested from your last trip</h3>
-              {me.data.profile.suggestions.map((s) => (
-                <div key={s.id} className="rounded-xl bg-white/5 p-3 text-sm">
-                  <p>
-                    Set <strong>{s.field}</strong> to <strong>{String(s.value)}</strong> —{' '}
-                    {s.reason}
-                  </p>
-                  <div className="mt-2 flex gap-2">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => decide.mutate({ id: s.id, decision: 'accept' })}
-                    >
-                      Accept
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => decide.mutate({ id: s.id, decision: 'decline' })}
-                    >
-                      Decline
-                    </Button>
-                  </div>
-                </div>
-              ))}
+              <h3 className="text-sm font-semibold">Suggested from your trips</h3>
+              <PreferenceSuggestions
+                items={me.data.profile.suggestions}
+                busyId={decide.isPending ? decide.variables?.id : null}
+                onDecide={(id, decision) => decide.mutate({ id, decision })}
+              />
             </div>
           ) : null}
         </Card>
