@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { signUpVerified } from './helpers';
 
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /** F10: download, go offline, record a check-in and an expense, reconnect twice, no duplicates. */
 test('travel mode works through network loss without duplicating payments', async ({
   page,
@@ -45,6 +47,105 @@ test('travel mode works through network loss without duplicating payments', asyn
   expect(ex.items[0].amountMinor).toBe(30000);
   const actuals = await (await context.request.get(`/api/v1/trips/${t.tripId}/actuals`)).json();
   expect(actuals.items.filter((a: { type: string }) => a.type === 'checkin')).toHaveLength(1);
+});
+
+/** F10: sample weather is labelled as such; reminders show; a checklist item added offline syncs. */
+test('travel mode shows labelled weather, reminders, and an offline checklist add', async ({
+  page,
+  context,
+}) => {
+  await signUpVerified(context, 'Packer');
+  const t = await (
+    await context.request.post('/api/v1/trips', { data: { source: 'sample', sampleId: 'jaipur' } })
+  ).json();
+  await page.goto(`/trips/${t.tripId}/travel`);
+  await expect(page.getByRole('status').filter({ hasText: 'Synced' })).toBeVisible({
+    timeout: 20_000,
+  });
+  const weather = page.getByLabel('Weather');
+  await expect(weather).toBeVisible();
+  await expect(weather.getByText('Sample weather for testing (not a forecast).')).toBeVisible();
+  await expect(page.getByLabel('Reminders').getByText(/Trip starts at/)).toBeVisible();
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.getByLabel('New checklist item').fill('Power bank');
+  await page.getByRole('button', { name: 'Add item' }).click();
+  await expect(page.getByLabel('Power bank (waiting to sync)')).toBeVisible();
+
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.getByRole('checkbox', { name: 'Power bank', exact: true })).toBeVisible({
+    timeout: 20_000,
+  });
+  await page.getByRole('checkbox', { name: 'Power bank', exact: true }).check();
+  await expect(page.getByRole('status').filter({ hasText: 'Synced' })).toBeVisible({
+    timeout: 20_000,
+  });
+  const pack = await (await context.request.get(`/api/v1/trips/${t.tripId}/offline-pack`)).json();
+  const items = pack.checklist.filter((c: { label: string }) => c.label === 'Power bank');
+  expect(items).toHaveLength(1);
+  expect(items[0].doneAt).not.toBeNull();
+});
+
+/** F10: a late check-in turns into a what-if built from what was recorded, opened in Trip Studio. */
+test('a late check-in offers a replan of the rest of the day from the recorded actuals', async ({
+  page,
+  context,
+}) => {
+  await signUpVerified(context, 'Latecomer');
+  const t = await (
+    await context.request.post('/api/v1/trips', { data: { source: 'sample', sampleId: 'jaipur' } })
+  ).json();
+  const pack = await (await context.request.get(`/api/v1/trips/${t.tripId}/offline-pack`)).json();
+  type Ev = {
+    id: string;
+    title: string;
+    start: number;
+    end: number;
+    fixed: boolean;
+    experience: boolean;
+    kind: string;
+    attendees: string[];
+  };
+  const me = pack.me.travelerId as string;
+  const tripStart = pack.evaluation.tripStart as number;
+  const target = (pack.evaluation.events as Ev[]).find(
+    (e) =>
+      e.attendees.includes(me) &&
+      e.experience &&
+      !e.fixed &&
+      e.kind !== 'rest' &&
+      e.end - e.start >= 60 * 60_000,
+  )!;
+  expect(target).toBeTruthy();
+  // Preview 30–44 minutes into that stop, then check in "now": that is 30+ minutes late.
+  const steps = Math.ceil((target.start + 30 * 60_000 - tripStart) / (15 * 60_000));
+
+  await page.goto(`/trips/${t.tripId}/travel`);
+  await expect(page.getByRole('status').filter({ hasText: 'Synced' })).toBeVisible({
+    timeout: 20_000,
+  });
+  const thumb = page.getByRole('slider', { name: 'Trip time' });
+  await thumb.focus();
+  for (let i = 0; i < Math.floor(steps / 10); i++) await page.keyboard.press('PageUp');
+  for (let i = 0; i < steps % 10; i++) await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('heading', { level: 2, name: target.title })).toBeVisible();
+  await page.getByRole('button', { name: 'Check in' }).click();
+
+  const card = page.getByLabel('Replan');
+  await expect(card.getByText(/behind the plan/).first()).toBeVisible({ timeout: 20_000 });
+  await expect(
+    card.getByText(new RegExp(`You recorded ${esc(target.title)} running`)),
+  ).toBeVisible();
+  await card.getByRole('link', { name: 'Replan the rest of the day →' }).click();
+  await expect(page).toHaveURL(new RegExp(`/trips/${t.tripId}$`));
+  await page.getByRole('tab', { name: 'What if' }).click();
+  await expect(
+    page.getByRole('button', {
+      name: new RegExp(`Remove: ${esc(target.title)} runs \\d+ min late`),
+    }),
+  ).toBeVisible({ timeout: 20_000 });
 });
 
 test('signing out purges the offline copy', async ({ page, context }) => {

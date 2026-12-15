@@ -49,6 +49,19 @@ export interface OfflinePack {
     dueAt: string | null;
   }[];
   contacts: { travelerId: string; name: string }[];
+  weather?: {
+    mode: 'live' | 'fixture' | 'disabled';
+    days: {
+      date: string;
+      summary: string;
+      rainProbability: number | null;
+      tMaxC: number | null;
+      tMinC: number | null;
+      label: 'provider_reported' | 'simulated' | 'unknown';
+      source: string;
+      retrievedAt: string;
+    }[];
+  } | null;
   purgeAfter: string;
   savedAt?: number;
 }
