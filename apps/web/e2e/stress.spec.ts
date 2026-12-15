@@ -82,7 +82,7 @@ test('stress testing is reproducible, explainable and cancellable', async ({ pag
   await page.getByRole('tab', { name: 'Stress' }).click();
   await page.getByLabel('Runs', { exact: true }).fill('300');
   await page.getByLabel('Seed', { exact: true }).fill('42');
-  await page.getByLabel('Assumptions', { exact: true }).selectOption('late-start-90');
+  await page.getByRole('combobox', { name: /^Assumptions/ }).selectOption('late-start-90');
   await page.getByRole('button', { name: /Run stress test on revision 1/ }).click();
 
   const results = page.getByRole('region', { name: 'Stress test results' });
@@ -120,7 +120,7 @@ test('stress testing is reproducible, explainable and cancellable', async ({ pag
   // A large run can be cancelled and frees the worker.
   await page.getByRole('tab', { name: 'Stress' }).click();
   await page.getByLabel('Runs', { exact: true }).fill('5000');
-  await page.getByLabel('Assumptions', { exact: true }).selectOption('default');
+  await page.getByRole('combobox', { name: /^Assumptions/ }).selectOption('default');
   await page.getByLabel('Try the smallest repair in each failing run').check(); // slower runs
   await page.getByRole('button', { name: /Run stress test on revision 1/ }).click();
   await page.getByRole('button', { name: 'Cancel' }).click({ timeout: 30_000 });
