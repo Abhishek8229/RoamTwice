@@ -136,9 +136,6 @@ function scoreOf(r: RankedDestination, objective: Objective): number[] {
   const cost = r.costKnown
     ? (r.groupCostMinor ?? Number.MAX_SAFE_INTEGER)
     : Number.MAX_SAFE_INTEGER;
-  const maxP = r.costKnown
-    ? (r.maxPersonalMinor ?? Number.MAX_SAFE_INTEGER)
-    : Number.MAX_SAFE_INTEGER;
   switch (objective) {
     case 'lowest_group_cost':
       return [unknown, r.groupCostMinor ?? Number.MAX_SAFE_INTEGER, -r.sharedMin];
