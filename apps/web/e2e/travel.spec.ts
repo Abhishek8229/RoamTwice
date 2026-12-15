@@ -200,14 +200,17 @@ test('correcting a recorded time removes a replan that was based on it', async (
     timeout: 20_000,
   });
   // Preview a moment inside the stop so the replan reflects "now".
-  const steps = Math.ceil(
-    (target.start + 45 * 60_000 - pack.evaluation.tripStart) / (15 * 60_000),
-  );
+  const steps = Math.ceil((target.start + 45 * 60_000 - pack.evaluation.tripStart) / (15 * 60_000));
   const thumb = page.getByRole('slider', { name: 'Trip time' });
   await thumb.focus();
   for (let i = 0; i < Math.floor(steps / 10); i++) await page.keyboard.press('PageUp');
   for (let i = 0; i < steps % 10; i++) await page.keyboard.press('ArrowRight');
-  await expect(page.getByLabel('Replan').getByText(/behind the plan/).first()).toBeVisible();
+  await expect(
+    page
+      .getByLabel('Replan')
+      .getByText(/behind the plan/)
+      .first(),
+  ).toBeVisible();
 
   const planned = new Intl.DateTimeFormat('en-GB', {
     timeZone: pack.document.zone,
