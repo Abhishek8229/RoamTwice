@@ -28,6 +28,10 @@ const ALLOWED: Record<string, { max: number; magic: (b: Buffer) => boolean }> = 
   'text/plain': { max: 256 * 1024, magic: (b) => !b.subarray(0, 4096).includes(0) },
 };
 
+/** Human size limit for error messages (text uploads are capped in KB, files in MB). */
+const limitText = (max: number) =>
+  max >= 1048576 ? `${Math.round(max / 1048576)} MB` : `${Math.round(max / 1024)} KB`;
+
 export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
   const { db } = deps;
 
@@ -39,14 +43,22 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
   ) {
     const user = { id: userId };
     const rule = ALLOWED[up.mime]!;
-    const ok = body.length <= rule.max && rule.magic(body);
-    if (!ok) {
+    // An empty object passes the text/plain signature check, so emptiness is checked first.
+    const problem =
+      body.length === 0
+        ? 'The file is empty. It was discarded.'
+        : body.length > rule.max
+          ? `The file is larger than the ${limitText(rule.max)} limit. It was discarded.`
+          : !rule.magic(body)
+            ? 'The file content does not match its type. It was discarded.'
+            : null;
+    if (problem) {
       await deps.storage.remove(up.objectKey).catch(() => undefined);
       await db.upload.update({
         where: { id: up.id },
         data: { status: 'rejected', deletedAt: new Date() },
       });
-      throw errors.badRequest('The file content does not match its type. It was discarded.');
+      throw errors.badRequest(problem);
     }
     // Text confirmations get a conservative extraction; every money/date/passenger field must be confirmed by the traveler.
     let extracted: ReturnType<typeof extractFromText>;
@@ -119,8 +131,10 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
       const rule = mime ? ALLOWED[mime] : undefined;
       if (!rule)
         throw errors.badRequest('Unsupported file type. Use JPEG, PNG, WebP, PDF or plain text.');
-      if (!bytes || bytes <= 0 || bytes > rule.max)
-        throw errors.badRequest(`File is too large (limit ${Math.round(rule.max / 1048576)} MB)`);
+      if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0)
+        throw errors.badRequest('The file is empty or its size is missing. Choose another file.');
+      if (bytes > rule.max)
+        throw errors.badRequest(`File is too large (limit ${limitText(rule.max)})`);
       if (!['booking', 'photo'].includes(purpose ?? ''))
         throw errors.badRequest('Unknown upload purpose');
       const objectKey = `uploads/${tripId}/${randomUUID()}`;
@@ -151,8 +165,10 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
     const up = await db.upload.findUnique({ where: { id: uploadId } });
     if (!up || up.ownerId !== user.id || up.status !== 'pending') throw errors.notFound();
     const body = req.body as Buffer;
-    if (!Buffer.isBuffer(body) || body.length === 0 || body.length > ALLOWED[up.mime]!.max)
-      throw errors.badRequest('Upload body missing or too large');
+    const max = ALLOWED[up.mime]!.max;
+    if (!Buffer.isBuffer(body) || body.length === 0)
+      throw errors.badRequest('The upload is empty. Choose a file with content.');
+    if (body.length > max) throw errors.badRequest(`File is too large (limit ${limitText(max)})`);
     await deps.storage.put(up.objectKey, body, up.mime);
     return { received: body.length };
   });

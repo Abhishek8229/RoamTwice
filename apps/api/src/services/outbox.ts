@@ -77,7 +77,7 @@ export function createDispatcher(
     try {
       do {
         again = false;
-        const batch = await db.$transaction(async (tx) => {
+        const { count, failure } = await db.$transaction(async (tx) => {
           const rows = await tx.$queryRaw<
             {
               id: bigint;
@@ -92,13 +92,25 @@ export function createDispatcher(
           >`
             SELECT id, "tripId", seq, name, "branchId", revision, payload, "createdAt" FROM outbox_event
             WHERE "publishedAt" IS NULL ORDER BY id LIMIT 200 FOR UPDATE SKIP LOCKED`;
-          for (const r of rows)
-            await redis.publish(`trip:${r.tripId}`, JSON.stringify(toEnvelope(r)));
-          if (rows.length)
-            await tx.$executeRaw`UPDATE outbox_event SET "publishedAt" = now() WHERE id = ANY(${rows.map((r) => r.id)}::bigint[])`;
-          return rows.length;
+          // Publish in order and stop at the first failure. Rows already on the bus are marked
+          // published and committed, so a mid-batch Redis failure does not re-send them later.
+          const sent: bigint[] = [];
+          let failure: unknown = null;
+          for (const r of rows) {
+            try {
+              await redis.publish(`trip:${r.tripId}`, JSON.stringify(toEnvelope(r)));
+              sent.push(r.id);
+            } catch (err) {
+              failure = err;
+              break;
+            }
+          }
+          if (sent.length)
+            await tx.$executeRaw`UPDATE outbox_event SET "publishedAt" = now() WHERE id = ANY(${sent}::bigint[])`;
+          return { count: rows.length, failure };
         });
-        if (batch === 200) again = true;
+        if (failure) throw failure;
+        if (count === 200) again = true;
       } while (again);
     } catch (err) {
       log.error({ err: (err as Error).message, instance }, 'outbox drain failed');

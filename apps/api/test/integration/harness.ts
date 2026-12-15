@@ -211,3 +211,57 @@ export function as(h: Harness, u: { cookie: string; ip?: string } | null) {
     del: (url: string, body?: unknown) => call('DELETE', url, body),
   };
 }
+
+/* ---- Resilience helpers (appended; existing exports above are unchanged). ---- */
+
+/** Queue names startHarness uses, so tests can attach their own BullMQ workers to them. */
+export const TEST_QUEUE_NAMES = {
+  simulation: 'simulation-test',
+  ops: 'ops-test',
+  render: 'render-test',
+} as const;
+
+/** The same validated environment startHarness builds (test database, Redis DB 2). */
+export function testEnv() {
+  return loadEnv({
+    ...process.env,
+    NODE_ENV: 'test',
+    DATABASE_URL: process.env.TEST_DATABASE_URL!,
+    REDIS_URL: `${process.env.REDIS_URL ?? 'redis://localhost:26379'}/2`,
+    LOG_LEVEL: 'warn',
+  });
+}
+
+/** Sign an existing, verified test user in again, returning a second independent session cookie. */
+export async function signIn(
+  h: Harness,
+  u: { email: string; ip: string },
+  password = 'correct-horse-battery-staple',
+): Promise<string> {
+  const r = await h.app.inject({
+    method: 'POST',
+    url: '/api/auth/sign-in/email',
+    headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
+    payload: { email: u.email, password },
+    remoteAddress: u.ip,
+  });
+  if (r.statusCode !== 200) throw new Error(`sign-in failed ${r.statusCode} ${r.body}`);
+  return ([] as string[])
+    .concat(r.headers['set-cookie'] ?? [])
+    .map((c) => c.split(';')[0])
+    .join('; ');
+}
+
+/** Poll until `check` returns a truthy value or the timeout passes. */
+export async function until<T>(
+  check: () => Promise<T | null | undefined | false>,
+  { timeoutMs = 20_000, everyMs = 100, what = 'condition' } = {},
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await check();
+    if (v) return v;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, everyMs));
+  }
+}

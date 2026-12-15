@@ -139,6 +139,10 @@ export async function buildServer(
         headers,
         ...(req.body ? { body: JSON.stringify(req.body) } : {}),
       });
+      // Resolve who is signing out before the session row is deleted, so their sockets can be closed.
+      const signingOut = url.pathname.endsWith('/sign-out')
+        ? await currentUser(deps, req).catch(() => null)
+        : null;
       const response = await deps.auth.handler(request);
       reply.status(response.status);
       response.headers.forEach((value, key) => {
@@ -146,10 +150,7 @@ export async function buildServer(
       });
       const cookies = response.headers.getSetCookie();
       if (cookies.length) reply.header('set-cookie', cookies);
-      if (url.pathname.endsWith('/sign-out')) {
-        const u = await currentUser(deps, req).catch(() => null);
-        if (u) deps.hub.disconnectUser(u.id);
-      }
+      if (signingOut && response.ok) deps.hub.disconnectUser(signingOut.id);
       return reply.send(response.body ? await response.text() : null);
     },
   });
