@@ -30,14 +30,19 @@ Fixture: `largePlan()` in `packages/fixtures/src/large.ts` — 7 days, 10 travel
 
 ## Browser (`apps/web/e2e/perf.mjs`)
 
-| Measure                                    | Software WebGL               | GPU (integrated)     | Target                   |
-| ------------------------------------------ | ---------------------------- | -------------------- | ------------------------ |
-| Playback frame rate, desktop 1440×900      | 19.4 fps (p95 frame 67 ms) ¹ | 53.5 fps (p95 33 ms) | 60 laptop / 30 phone     |
-| Seek feedback (key → scrubber updated)     | p50 38 ms, p95 60 ms ¹       | p50 15 ms, p95 21 ms | p95 < 100 ms ✅          |
-| Landing LCP / CLS, desktop                 | 84 ms / 0.007                | -                    | ≤ 2.5 s / ≤ 0.1 ✅       |
-| Landing LCP / CLS, mobile profile          | 2.73 s / 0                   | -                    | ≤ 2.5 s ❌ (0.23 s over) |
-| Sample simulator LCP / CLS, desktop        | 124 ms / 0.02                | -                    | ✅                       |
-| Sample simulator LCP / CLS, mobile profile | 5.2 s / 0.087                | -                    | ≤ 2.5 s ❌               |
+| Measure                                    | Software WebGL               | GPU (integrated)     | Target               |
+| ------------------------------------------ | ---------------------------- | -------------------- | -------------------- |
+| Playback frame rate, desktop 1440×900      | 19.4 fps (p95 frame 67 ms) ¹ | 53.5 fps (p95 33 ms) | 60 laptop / 30 phone |
+| Seek feedback (key → scrubber updated)     | p50 38 ms, p95 60 ms ¹       | p50 15 ms, p95 21 ms | p95 < 100 ms ✅      |
+| Landing LCP / CLS, desktop                 | 148 ms / 0.007               | -                    | ≤ 2.5 s / ≤ 0.1 ✅   |
+| Landing LCP / CLS, mobile profile          | 1.10 s / 0 (was 2.11 s)      | -                    | ≤ 2.5 s ✅           |
+| Sample simulator LCP / CLS, desktop        | 164 ms / 0.014               | -                    | ✅                   |
+| Sample simulator LCP / CLS, mobile profile | 1.03 s / 0.087 (was 5.17 s)  | -                    | ≤ 2.5 s ✅           |
+
+LCP figures are medians of several runs (`perf.mjs` now records the LCP element). Before the
+fix the simulator's LCP element was the map attribution, painted only after MapLibre loaded; the
+hero copy and simulator HUD now paint in the first frame, MapLibre's CSS loads with the map chunk,
+the landing globe data is built on the server, and the mono font is no longer preloaded.
 
 ¹ After automatic quality adaptation. Before it, software rendering ran at 2.1 fps with
 p95 seek feedback of 816 ms. The map now detects software renderers (and sustained frames slower
@@ -46,9 +51,6 @@ antialiasing. It tells the traveler and Settings can override it.
 
 ## Known gaps
 
-- Mobile LCP misses the 2.5 s target on the throttled profile: the landing page by 0.23 s and the
-  simulator by 2.7 s. The map and engine bundles load before the first meaningful paint of the
-  simulator; splitting the map out of the first paint is the next step.
 - GPU playback reached 53.5 fps on an integrated GPU, below the 60 fps laptop target.
 - No real mid-range phone was available; the mobile figures come from emulation and CPU throttling,
   not a device.
