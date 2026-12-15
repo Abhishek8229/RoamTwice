@@ -30,7 +30,7 @@ function SignUpForm() {
           {claim ? ' — your sample trip will be waiting as a private draft' : ''}.
         </p>
         <p className="mt-4 text-xs text-ink-400">
-          Local development: open Mailpit at http://localhost:58025.
+          Local development: open Mailpit at http://localhost:28025.
         </p>
       </Card>
     );

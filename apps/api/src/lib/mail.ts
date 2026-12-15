@@ -5,7 +5,7 @@ export interface Mailer {
   send(to: string, subject: string, text: string, html?: string): Promise<void>;
 }
 
-/** SMTP mailer. Locally this is Mailpit (http://localhost:58025); production uses a configured provider. */
+/** SMTP mailer. Locally this is Mailpit (http://localhost:28025); production uses a configured provider. */
 export function createMailer(
   env: Env,
   log: { info: (o: object, m: string) => void; error: (o: object, m: string) => void },

@@ -9,12 +9,12 @@ Operating RoamTwice locally and, once the owner deploys it, on AWS
 pnpm install --frozen-lockfile
 cp .env.example .env            # defaults work offline; no paid keys
 pnpm run doctor                 # versions, .env, Windows-reserved ports, service ports
-pnpm infra:up                   # Postgres+PostGIS+pgvector :55432, Redis :56379, S3 :38333, Mailpit :51025/:58025
+pnpm infra:up                   # Postgres+PostGIS+pgvector :25432, Redis :26379, S3 :28333, Mailpit :21025/:28025
 pnpm db:generate && pnpm db:migrate && pnpm db:seed
 pnpm dev                        # web http://localhost:3000, API http://localhost:4000, worker
 ```
 
-Mail (verification links, invites) is caught by Mailpit at http://localhost:58025.
+Mail (verification links, invites) is caught by Mailpit at http://localhost:28025.
 
 Production-like local run: `pnpm build`, then `pnpm --filter @roamtwice/api start`,
 `pnpm --filter @roamtwice/worker start`, `pnpm --filter @roamtwice/web start`. Container images:
@@ -25,6 +25,7 @@ see "Images" below.
 | Symptom                                                       | Cause and fix                                                                                                                                                                               |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A Compose service is "healthy" but its port refuses (Windows) | Hyper-V/WinNAT reserved the port after a reboot; Docker started the container without publishing it. `pnpm run doctor` reports it. Set the `*_PORT` variable in `.env` or restart `winnat`. |
+| `address already in use` when Compose starts (CI or Linux)    | Host ports were once inside the Linux ephemeral range (32768-60999) and collided with outgoing connections. Defaults now sit below 32768 (25432, 26379, 28333, 21025, 28025).               |
 | `pnpm doctor` prints pnpm's own checks                        | pnpm 12 has a built-in `doctor`; use `pnpm run doctor`.                                                                                                                                     |
 | Uploads/renders fail with `SignatureDoesNotMatch`             | S3-compatible store rejects flexible checksums; keep `requestChecksumCalculation: 'WHEN_REQUIRED'` (already set).                                                                           |
 | Recap stays "rendering" / stress never finishes               | The worker is not running. Locally `pnpm dev` starts it; check `docker compose logs redis`.                                                                                                 |

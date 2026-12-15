@@ -14,7 +14,7 @@ import { renderVideo, s3FromEnv, upload } from './render';
 config({ path: resolve(import.meta.dirname, '../../../.env'), quiet: true });
 
 const log = pino({ level: process.env.LOG_LEVEL ?? 'info', base: { service: 'roamtwice-worker' } });
-const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:56379';
+const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:26379';
 const DATABASE_URL = process.env.DATABASE_URL;
 if (!DATABASE_URL) throw new Error('DATABASE_URL is required');
 const KEY = Buffer.from(process.env.APP_ENCRYPTION_KEY ?? '', 'base64');

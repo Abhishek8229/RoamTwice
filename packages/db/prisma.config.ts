@@ -16,6 +16,6 @@ export default defineConfig({
     url:
       process.env.MIGRATION_DATABASE_URL ??
       process.env.DATABASE_URL ??
-      'postgresql://roamtwice:roamtwice_local@localhost:55432/roamtwice',
+      'postgresql://roamtwice:roamtwice_local@localhost:25432/roamtwice',
   },
 });

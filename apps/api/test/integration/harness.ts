@@ -65,7 +65,7 @@ export async function startHarness(): Promise<Harness> {
     ...process.env,
     NODE_ENV: 'test',
     DATABASE_URL: url,
-    REDIS_URL: `${process.env.REDIS_URL ?? 'redis://localhost:56379'}/2`,
+    REDIS_URL: `${process.env.REDIS_URL ?? 'redis://localhost:26379'}/2`,
     LOG_LEVEL: 'warn',
   });
   const db = createDb({ url, max: 5 });

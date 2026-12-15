@@ -29,14 +29,14 @@ let link;
 for (let i = 0; i < 40 && !link; i++) {
   const list = await (
     await context.request.get(
-      `http://localhost:58025/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`,
+      `http://localhost:28025/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`,
     )
   ).json();
   if (list.messages?.[0])
     link = String(
       (
         await (
-          await context.request.get(`http://localhost:58025/api/v1/message/${list.messages[0].ID}`)
+          await context.request.get(`http://localhost:28025/api/v1/message/${list.messages[0].ID}`)
         ).json()
       ).Text,
     ).match(/http:\/\/localhost:3000(\S+)/)?.[1];
