@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { Field, inputClass } from '@/components/AppShell';
 import { Badge, Button, ErrorNote, Switch } from '@/components/ui/primitives';
 import { Decisions } from './Decisions';
+import { TripLimits } from './TripLimits';
 import { toast } from '@/components/ui/Toast';
 import { api } from '@/lib/api';
 import { inr } from '@/lib/format';
@@ -360,6 +361,8 @@ export function GroupPanel({
           </Button>
         </form>
       </section>
+
+      <TripLimits tripId={tripId} head={head} />
 
       <Decisions tripId={tripId} info={info} head={head} />
     </div>

@@ -78,3 +78,53 @@ test('profile limits shape new trips and post-trip suggestions need consent', as
   expect(me.profile.preferences.pace).toBeUndefined();
   await expect(page.getByText('Suggested from your trips')).toHaveCount(0);
 });
+
+/** F08 acceptance: a trip-only override stays in that trip; the profile and later trips keep the profile value. */
+test('a trip-only limit changes this trip but not the profile or later trips', async ({
+  page,
+  context,
+}) => {
+  await signUpVerified(context, 'Overrider');
+  await page.goto('/settings');
+  await page.getByLabel(/Comfortable walking/i).fill('10');
+  await page.getByRole('button', { name: 'Save profile' }).click();
+  await expect(page.getByText(/Preferences saved/)).toBeVisible();
+
+  const t = await (
+    await context.request.post('/api/v1/trips', { data: { source: 'sample', sampleId: 'jaipur' } })
+  ).json();
+  const head = async (tripId: string, branchId: string) =>
+    (await context.request.get(`/api/v1/trips/${tripId}/branches/${branchId}`)).json();
+  const walking = (h: { evaluation: { issues: { ruleId: string }[] } }) =>
+    h.evaluation.issues.some((i) => i.ruleId === 'R-PREF-WALKING');
+  expect(walking(await head(t.tripId, t.branchId))).toBe(true);
+
+  await page.goto(`/trips/${t.tripId}`);
+  await expect(page.getByRole('heading', { name: 'Jaipur weekend' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Group' }).click();
+  const limits = page.getByRole('region', { name: 'Your limits on this trip' });
+  await expect(limits.getByLabel('Walking per day (min)')).toHaveValue('10');
+  await limits.getByLabel('Walking per day (min)').fill('90');
+  await limits.getByLabel('Free time per day (min)').fill('30');
+  await limits.getByRole('button', { name: 'Save for this trip' }).click();
+  await expect(
+    page.getByText('Saved for this trip only. Your profile is unchanged.'),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Approve revision 2' })).toBeVisible();
+
+  const after = await head(t.tripId, t.branchId);
+  const mine = after.document.travelers.find((x: { id: string }) => x.id === after.me.travelerId);
+  expect(mine).toMatchObject({ maxWalkMinPerDay: 90, restMinPerDay: 30 });
+  expect(walking(after)).toBe(false);
+
+  // The profile is unchanged and a new trip still starts from it.
+  const me = await (await context.request.get('/api/v1/me')).json();
+  expect(me.profile.preferences.maxWalkMinPerDay).toBe(10);
+  expect(me.profile.preferences.restMinPerDay).toBeUndefined();
+  const t2 = await (
+    await context.request.post('/api/v1/trips', { data: { source: 'sample', sampleId: 'jaipur' } })
+  ).json();
+  const fresh = await head(t2.tripId, t2.branchId);
+  expect(fresh.document.travelers[0].maxWalkMinPerDay).toBe(10);
+  expect(walking(fresh)).toBe(true);
+});
