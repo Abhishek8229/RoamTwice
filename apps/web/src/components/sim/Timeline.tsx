@@ -149,7 +149,7 @@ export function Timeline({
         {ticks.map((t) => (
           <span
             key={t}
-            className="absolute top-0 h-full border-l border-white/10 pl-1 font-mono text-[10px] leading-7 text-ink-400"
+            className="absolute top-0 h-full border-l border-white/10 pl-1 font-mono text-[10px] leading-7 text-ink-300"
             style={{ left: `${pct(t)}%` }}
           >
             {fmtClock(t, plan.zone)}

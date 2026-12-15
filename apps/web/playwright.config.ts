@@ -26,8 +26,29 @@ export default defineConfig({
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
+      // The phone journeys run in the `mobile` project only.
+      testIgnore: /mobile\.spec\.ts/,
     },
     { name: 'mobile', use: { ...devices['Pixel 7'] }, testMatch: /mobile\.spec\.ts/ },
+    // Small cross-browser smoke subset. The SwiftShader flags above are Chromium-only.
+    {
+      name: 'firefox',
+      use: {
+        ...devices['Desktop Firefox'],
+        viewport: { width: 1440, height: 900 },
+        launchOptions: { args: [] },
+      },
+      testMatch: /crossbrowser\.spec\.ts/,
+    },
+    {
+      name: 'webkit',
+      use: {
+        ...devices['Desktop Safari'],
+        viewport: { width: 1440, height: 900 },
+        launchOptions: { args: [] },
+      },
+      testMatch: /crossbrowser\.spec\.ts/,
+    },
   ],
   webServer: [
     {

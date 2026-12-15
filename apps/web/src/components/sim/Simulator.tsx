@@ -19,7 +19,7 @@ import {
   ChevronDown,
   Settings2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { EngineResult, Perturbation, PlanDocument } from '@roamtwice/domain';
 import { buildPlayback } from '@roamtwice/simulation';
 import { Badge, Button, Kbd, Switch } from '@/components/ui/primitives';
@@ -42,6 +42,20 @@ const TripMap = dynamic(() => import('@/components/map/TripMap').then((m) => m.T
     </div>
   ),
 });
+
+// The panel is mounted once (side panel on desktop, sheet on phones) so its field ids stay unique.
+const DESKTOP = '(min-width: 48rem)';
+const subscribeDesktop = (cb: () => void) => {
+  const mq = window.matchMedia(DESKTOP);
+  mq.addEventListener('change', cb);
+  return () => mq.removeEventListener('change', cb);
+};
+const useDesktop = () =>
+  useSyncExternalStore(
+    subscribeDesktop,
+    () => window.matchMedia(DESKTOP).matches,
+    () => true,
+  );
 
 export interface SimulatorProps {
   plan: PlanDocument;
@@ -97,6 +111,7 @@ export function Simulator(p: SimulatorProps) {
   );
   const prefs = usePrefs();
   const reduced = useReducedMotion();
+  const desktop = useDesktop();
   const playing = clockStore((s) => s.playing);
 
   // Preview shows the candidate; otherwise the current sandbox state.
@@ -358,15 +373,17 @@ export function Simulator(p: SimulatorProps) {
       </div>
 
       {/* Desktop side panel */}
-      <aside
-        className="absolute bottom-[12.5rem] left-3 top-3 z-20 hidden w-[25rem] flex-col gap-2 md:flex"
-        aria-label="Trip controls"
-      >
-        <div className="shrink-0">{p.header}</div>
-        <div className="glass min-h-0 flex-1 rounded-card pt-3 shadow-float">{panel}</div>
-      </aside>
+      {desktop && (
+        <aside
+          className="absolute bottom-[12.5rem] left-3 top-3 z-20 hidden w-[25rem] flex-col gap-2 md:flex"
+          aria-label="Trip controls"
+        >
+          <div className="shrink-0">{p.header}</div>
+          <div className="glass min-h-0 flex-1 rounded-card pt-3 shadow-float">{panel}</div>
+        </aside>
+      )}
       {/* Mobile: panels open as a sheet over the map; the dock stays compact */}
-      {sheet !== 'peek' && (
+      {!desktop && sheet !== 'peek' && (
         <aside
           className="fixed inset-x-0 bottom-0 top-[18dvh] z-40 border-t border-white/10 bg-ink-900 flex flex-col rounded-t-[1.75rem] pt-2 shadow-float md:hidden"
           aria-label="Trip controls"

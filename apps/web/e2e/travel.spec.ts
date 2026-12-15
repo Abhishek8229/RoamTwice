@@ -79,13 +79,16 @@ test('travel mode shows labelled weather, reminders, and an offline checklist ad
     timeout: 20_000,
   });
   await page.getByRole('checkbox', { name: 'Power bank', exact: true }).check();
+  // The toggle is queued then synced; wait for the server to record it.
+  const doneAt = async () => {
+    const p = await (await context.request.get(`/api/v1/trips/${t.tripId}/offline-pack`)).json();
+    const items = p.checklist.filter((c: { label: string }) => c.label === 'Power bank');
+    return items.length === 1 ? (items[0].doneAt as string | null) : `count ${items.length}`;
+  };
+  await expect.poll(doneAt, { timeout: 20_000 }).toMatch(/^\d{4}-/);
   await expect(page.getByRole('status').filter({ hasText: 'Synced' })).toBeVisible({
     timeout: 20_000,
   });
-  const pack = await (await context.request.get(`/api/v1/trips/${t.tripId}/offline-pack`)).json();
-  const items = pack.checklist.filter((c: { label: string }) => c.label === 'Power bank');
-  expect(items).toHaveLength(1);
-  expect(items[0].doneAt).not.toBeNull();
 });
 
 /** F10: a late check-in turns into a what-if built from what was recorded, opened in Trip Studio. */

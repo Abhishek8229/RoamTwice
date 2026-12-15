@@ -29,7 +29,11 @@ export async function signUpVerified(
       if (!fixedEmail) throw e;
       return null;
     });
-    if (link) await req.get(link, { maxRedirects: 0 }).catch(() => undefined);
+    if (link) {
+      const v = await politely(() => req.get(link, { maxRedirects: 0 }));
+      if (v.status() >= 400)
+        throw new Error(`verification failed: ${v.status()} ${await v.text()}`);
+    }
   }
   const s = await politely(() =>
     req.post('/api/auth/sign-in/email', {
@@ -65,4 +69,32 @@ async function waitForLink(req: APIRequestContext, email: string): Promise<strin
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error('verification mail not received');
+}
+
+/** The verification link (path only) mailed to `email`, read from Mailpit. */
+export function verificationLink(req: APIRequestContext, email: string): Promise<string> {
+  return waitForLink(req, email);
+}
+
+/** Copy the Jaipur sample into a new trip owned by the context's signed-in user. */
+export async function createSampleTrip(
+  req: APIRequestContext,
+): Promise<{ tripId: string; branchId: string }> {
+  const r = await req.post('/api/v1/trips', { data: { source: 'sample', sampleId: 'jaipur' } });
+  if (!r.ok()) throw new Error(`create trip failed: ${r.status()} ${await r.text()}`);
+  return r.json();
+}
+
+/** Invite a member with `role` from the owner's context and accept it from the member's context. */
+export async function joinWithRole(
+  owner: APIRequestContext,
+  member: APIRequestContext,
+  tripId: string,
+  role: 'organizer' | 'editor' | 'viewer',
+): Promise<void> {
+  const inv = await owner.post(`/api/v1/trips/${tripId}/invites`, { data: { role } });
+  if (!inv.ok()) throw new Error(`invite failed: ${inv.status()} ${await inv.text()}`);
+  const { token } = (await inv.json()) as { token: string };
+  const acc = await politely(() => member.post('/api/v1/invites/accept', { data: { token } }));
+  if (!acc.ok()) throw new Error(`accept failed: ${acc.status()} ${await acc.text()}`);
 }
