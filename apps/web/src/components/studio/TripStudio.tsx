@@ -394,6 +394,8 @@ export function TripStudio({ tripId }: { tripId: string }) {
                 content: (
                   <AddPanel
                     tripId={tripId}
+                    branchId={branchId!}
+                    revision={head.data.revision.number}
                     doc={doc}
                     saving={saving}
                     onAdd={(cmds, msg) => commit(cmds, msg)}
