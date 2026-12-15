@@ -13,6 +13,8 @@ import {
   diffPlans,
   ENGINE_VERSION,
   findRepairs,
+  solverProblem,
+  withSolverProposal,
   threeWayMerge,
   type Perturbation,
   type PlanCommand,
@@ -392,11 +394,28 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
       if (head.number !== body.baseRevision)
         throw errors.stale({ headRevision: head.number, headRevisionId: head.id, branchId });
       const priv = await loadPrivateInputs(db, deps.cipher, tripId);
-      const outcome = findRepairs(doc, priv, {
+      const repairReq = {
         scenario: body.scenario as Perturbation[],
         locks: body.locks,
         deadlineMs: 2000,
-      });
+      };
+      let outcome = findRepairs(doc, priv, repairReq);
+      // Large searches the engine could not finish exhaustively may ask the optional solver.
+      // Its proposal is adopted only if the engine confirms it is feasible and better.
+      let solver: { used: boolean; adopted?: boolean; reason: string } | undefined;
+      if (!outcome.exhaustive && outcome.status !== 'not_needed' && deps.optimizer) {
+        try {
+          const r = await deps.optimizer.solve(solverProblem(doc, priv, repairReq));
+          if (r.lever_ids.length) {
+            const w = withSolverProposal(doc, priv, repairReq, outcome, r.lever_ids);
+            outcome = w.outcome;
+            solver = { used: true, adopted: w.adopted, reason: w.reason };
+          } else solver = { used: true, adopted: false, reason: `solver: ${r.status}` };
+        } catch (err) {
+          req.log.warn({ err: (err as Error).message }, 'optimizer unavailable');
+          solver = { used: false, reason: 'optimizer unavailable; engine result shown' };
+        }
+      }
       repairOutcomes.inc({ status: outcome.status });
       const previewId = randomUUID();
       const record: PreviewRecord = {
@@ -415,6 +434,7 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
         previewId,
         inputRevision: head.number,
         evidenceAt: head.createdAt.toISOString(),
+        ...(solver ? { solver } : {}),
         ...repairView(outcome, m.travelerId, priv),
       };
     },

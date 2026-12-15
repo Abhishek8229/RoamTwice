@@ -13,6 +13,7 @@ import { buildServer } from '../../src/server';
 import { createDispatcher } from '../../src/services/outbox';
 import { createHub } from '../../src/ws/hub';
 import type { AiModel } from '../../src/services/ai';
+import type { Optimizer } from '../../src/services/optimizer';
 
 config({ path: resolve(import.meta.dirname, '../../../../.env'), quiet: true });
 
@@ -24,6 +25,8 @@ export interface Harness {
   drain: () => Promise<void>;
   /** Swap the optional intake model (null = not configured). */
   setAi: (ai: AiModel | null) => void;
+  /** Swap the optional repair solver (null = OPTIMIZER_URL unset). */
+  setOptimizer: (o: Optimizer | null) => void;
 }
 
 const TABLES = [
@@ -86,10 +89,14 @@ export async function startHarness(): Promise<Harness> {
   };
   const dispatcher = createDispatcher(db, pub, console);
   let ai: AiModel | null = null;
+  let optimizer: Optimizer | null = null;
   const { app } = await buildServer(
     (log) => ({
       get ai() {
         return ai;
+      },
+      get optimizer() {
+        return optimizer;
       },
       env,
       db,
@@ -113,6 +120,9 @@ export async function startHarness(): Promise<Harness> {
     setAi: (next) => {
       ai = next;
     },
+    setOptimizer: (next) => {
+      optimizer = next;
+    },
     close: async () => {
       await app.close();
       await Promise.allSettled([
@@ -126,11 +136,18 @@ export async function startHarness(): Promise<Harness> {
   };
 }
 
-/** A signed-in test user. Registers, follows the emailed verification link and signs in. */
+let nextIp = 0;
+
+/**
+ * A signed-in test user. Registers, follows the emailed verification link and signs in. Each user
+ * gets its own client address, as real travelers would, so per-IP auth rate limits stay enforced.
+ */
 export async function user(
   h: Harness,
   name: string,
-): Promise<{ cookie: string; email: string; id: string }> {
+): Promise<{ cookie: string; email: string; id: string; ip: string }> {
+  const n = ++nextIp;
+  const ip = `10.77.${(n >> 8) & 255}.${n & 255}`;
   const email = `${name.toLowerCase().replace(/\W/g, '')}-${Date.now()}@example.test`;
   const password = 'correct-horse-battery-staple';
   const headers = { origin: 'http://localhost:3000', 'content-type': 'application/json' };
@@ -139,26 +156,28 @@ export async function user(
     url: '/api/auth/sign-up/email',
     headers,
     payload: { email, password, name },
+    remoteAddress: ip,
   });
   if (up.statusCode !== 200) throw new Error(`sign-up failed ${up.statusCode} ${up.body}`);
   const mail = h.mails.filter((m) => m.to === email).at(-1);
   const link = mail?.text.match(/http:\/\/localhost:3000(\S+)/)?.[1];
   if (!link) throw new Error('verification mail missing');
-  const v = await h.app.inject({ method: 'GET', url: link });
+  const v = await h.app.inject({ method: 'GET', url: link, remoteAddress: ip });
   if (v.statusCode >= 400) throw new Error(`verify failed ${v.statusCode}`);
   const inRes = await h.app.inject({
     method: 'POST',
     url: '/api/auth/sign-in/email',
     headers,
     payload: { email, password },
+    remoteAddress: ip,
   });
   if (inRes.statusCode !== 200) throw new Error(`sign-in failed ${inRes.statusCode} ${inRes.body}`);
   const cookies = ([] as string[]).concat(inRes.headers['set-cookie'] ?? []);
   const cookie = cookies.map((c) => c.split(';')[0]).join('; ');
-  return { cookie, email, id: JSON.parse(inRes.body).user.id };
+  return { cookie, email, ip, id: JSON.parse(inRes.body).user.id };
 }
 
-export function as(h: Harness, u: { cookie: string } | null) {
+export function as(h: Harness, u: { cookie: string; ip?: string } | null) {
   const call = async (
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     url: string,
@@ -169,6 +188,7 @@ export function as(h: Harness, u: { cookie: string } | null) {
       method,
       url,
       payload: payload as never,
+      ...(u?.ip ? { remoteAddress: u.ip } : {}),
       headers: {
         ...(u ? { cookie: u.cookie } : {}),
         ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),

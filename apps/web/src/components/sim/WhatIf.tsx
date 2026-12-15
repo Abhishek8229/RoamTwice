@@ -29,6 +29,9 @@ export interface RepairView {
   }[];
   readonly evaluated: number;
   readonly excludedByLock: readonly { id: string; label: string }[];
+  /** Server only: whether the search covered every combination, and who found the best repair. */
+  readonly exhaustive?: boolean;
+  readonly searchedBy?: 'engine' | 'ortools-cp-sat';
 }
 
 interface Props {
@@ -471,8 +474,14 @@ export function WhatIf({
             )}
             {repair && (
               <p className="text-xs text-ink-400">
-                Checked {repair.evaluated} combinations. Repairs never cancel bookings or touch
-                protected stops.
+                {`Checked ${repair.evaluated} combinations` +
+                  (repair.exhaustive === false
+                    ? ' (large plans are searched by fewest changes first)'
+                    : '') +
+                  (repair.searchedBy === 'ortools-cp-sat'
+                    ? '; the best repair came from the OR-Tools solver and was re-checked by the engine'
+                    : '') +
+                  '. Repairs never cancel bookings or touch protected stops.'}
               </p>
             )}
           </div>

@@ -469,6 +469,66 @@ describe('what-if and repair over the API (F03)', () => {
   });
 });
 
+describe('optional repair solver (F03)', () => {
+  it('asks the solver only for large searches and adopts nothing the engine does not confirm', async () => {
+    const u = as(h, await user(h, 'Solver'));
+    const { JAIPUR_PLAN } = await import('@roamtwice/fixtures');
+    // Fourteen levers: past the exhaustive limit, so the engine searches by size.
+    const extra = [
+      'sat-lunch',
+      'sat-amber',
+      'sat-sunset',
+      'sat-dinner',
+      'hawa-mahal',
+      'lunch',
+    ].flatMap((id) =>
+      [5, 10].map((m) => ({
+        id: `shorten-${id}-${m}`,
+        kind: 'event.shorten',
+        eventId: id,
+        minutes: m,
+        label: `Shorten ${id} by ${m} min`,
+      })),
+    );
+    const doc = { ...JAIPUR_PLAN, levers: [...JAIPUR_PLAN.levers, ...extra] };
+    const t = (await u.post('/api/v1/trips', { source: 'document', document: doc })).body;
+    const url = `/api/v1/trips/${t.tripId}/branches/${t.branchId}/scenarios/preview`;
+    const body = {
+      baseRevision: 1,
+      scenario: [{ type: 'day.delay', dayId: 'sunday', minutes: 90 }],
+      locks: [],
+    };
+    const seen: string[] = [];
+    h.setOptimizer({
+      solve: async (p) => {
+        seen.push(JSON.stringify(p));
+        return { status: 'optimal', lever_ids: ['skip-cafe'], wall_ms: 3 };
+      },
+    });
+    const a = await u.post(url, body);
+    expect(a.body.exhaustive).toBe(false);
+    expect(a.body.best.leverIds).toEqual(['skip-cafe']);
+    expect(a.body.solver).toEqual({
+      used: true,
+      adopted: false,
+      reason: 'engine search already found an equal or better repair',
+    });
+    expect(seen[0]).not.toContain('guest-');
+    expect(JSON.parse(seen[0]!).levers).toHaveLength(16);
+
+    h.setOptimizer({
+      solve: async () => ({ status: 'optimal', lever_ids: ['invented'], wall_ms: 1 }),
+    });
+    expect((await u.post(url, body)).body.solver.reason).toMatch(/unknown or locked/);
+
+    h.setOptimizer({ solve: async () => Promise.reject(new Error('down')) });
+    const down = await u.post(url, body);
+    expect(down.status).toBe(200);
+    expect(down.body.solver.used).toBe(false);
+    expect(down.body.best.leverIds).toEqual(['skip-cafe']);
+    h.setOptimizer(null);
+  });
+});
 describe('expenses and offline sync (F10)', () => {
   it('records each client command once across repeated reconnects and conserves balances', async () => {
     const u = await user(h, 'Payer');

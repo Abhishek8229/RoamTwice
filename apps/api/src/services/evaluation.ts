@@ -78,6 +78,7 @@ export function repairView(outcome: RepairOutcome, viewer: string | null, priv: 
     policyVersion: outcome.policyVersion,
     evaluated: outcome.evaluated,
     exhaustive: outcome.exhaustive,
+    searchedBy: outcome.solver ?? 'engine',
     disrupted: resultView(outcome.disrupted, viewer, priv),
     best: candidateView(outcome, outcome.best, viewer, priv),
     alternative: candidateView(outcome, outcome.alternative, viewer, priv),

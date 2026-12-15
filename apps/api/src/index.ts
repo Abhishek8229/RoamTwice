@@ -10,6 +10,7 @@ import { buildServer } from './server';
 import { createDispatcher } from './services/outbox';
 import { createHub } from './ws/hub';
 import { createAiModel } from './services/ai';
+import { createOptimizer } from './services/optimizer';
 
 async function main() {
   const env = loadEnv();
@@ -43,6 +44,7 @@ async function main() {
         storage,
         log,
         ai: createAiModel(env),
+        optimizer: createOptimizer(env.OPTIMIZER_URL),
       };
     },
     { kick: () => dispatcher?.kick() },

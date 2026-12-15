@@ -11,6 +11,7 @@ import type { Mailer } from './lib/mail';
 import type { Hub } from './ws/hub';
 import type { Storage } from './lib/storage';
 import type { AiModel } from './services/ai';
+import type { Optimizer } from './services/optimizer';
 
 export interface Queues {
   readonly simulation: Queue;
@@ -31,6 +32,8 @@ export interface AppDeps {
   readonly log: FastifyBaseLogger;
   /** Optional intake model (F01); null when no provider is configured. */
   readonly ai?: AiModel | null;
+  /** Optional OR-Tools service (F03); null when OPTIMIZER_URL is unset. */
+  readonly optimizer?: Optimizer | null;
 }
 
 export interface SessionUser {
