@@ -62,6 +62,9 @@ services:
     restart: unless-stopped
   mailpit:
     image: axllent/mailpit:v1.24
+    # Test suites send thousands of verification mails; keep only the newest so the catcher stays fast.
+    environment:
+      MP_MAX_MESSAGES: '2000'
     ports:
       - '${SMTP_PORT:-21025}:1025'
       - '${MAILPIT_UI_PORT:-28025}:8025'
