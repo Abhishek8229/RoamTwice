@@ -8,3 +8,14 @@
 .maplibregl-ctrl-attrib a {
   color: inherit;
 }
+
+/* The simulator sets --map-controls-bottom to the playback dock's height (Simulator.tsx). */
+.maplibregl-ctrl-bottom-right {
+  bottom: var(--map-controls-bottom, 0px);
+}
+@media (width < 48rem) {
+  /* On phones the dock spans the full width, so the scale bar moves up too. */
+  .maplibregl-ctrl-bottom-left {
+    bottom: var(--map-controls-bottom, 0px);
+  }
+}

@@ -8,13 +8,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Badge, Button } from '@/components/ui/primitives';
 import { SiteNav } from '@/components/SiteNav';
 import type { GlobeHandle } from '@/components/map/Globe';
+import { MapLoading } from '@/components/map/MapLoading';
 import type { LandingData } from './data';
 
-const Globe = dynamic(() => import('@/components/map/Globe').then((m) => m.Globe), { ssr: false });
+const Globe = dynamic(() => import('@/components/map/Globe').then((m) => m.Globe), {
+  ssr: false,
+  loading: () => <MapLoading variant="globe" label="Loading the globe…" />,
+});
 
 export function Landing({ routes, dests, sampleCount, groupPrompt }: LandingData) {
   const router = useRouter();
   const globe = useRef<GlobeHandle>(null);
+  const card = useRef<HTMLDivElement>(null);
   const [prompt, setPrompt] = useState('');
   const [active, setActive] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -47,6 +52,7 @@ export function Landing({ routes, dests, sampleCount, groupPrompt }: LandingData
             destinations={dests.map((d) => ({ id: d.id, name: d.name, lngLat: d.lngLat }))}
             onPick={pick}
             onFail={setFailed}
+            avoid={card}
           />
         )}
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-ink-950/95 via-ink-950/40 to-transparent md:via-ink-950/20" />
@@ -160,7 +166,7 @@ export function Landing({ routes, dests, sampleCount, groupPrompt }: LandingData
           aria-labelledby="dest-h"
           className="pointer-events-auto self-end md:justify-self-end"
         >
-          <div className="glass w-full max-w-sm rounded-card p-3 shadow-float">
+          <div ref={card} className="glass w-full max-w-sm rounded-card p-3 shadow-float">
             <h2
               id="dest-h"
               className="px-1 text-xs font-semibold uppercase tracking-wider text-ink-300"

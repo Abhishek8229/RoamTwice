@@ -2,9 +2,17 @@
 
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './map.css';
+import { MapLoading } from './MapLoading';
 import { ensureMaplibre } from '@/lib/map/maplibre';
 import type { GeoJSONSource, Map as MLMap, MapLayerMouseEvent, ErrorEvent } from 'maplibre-gl';
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type { LngLat } from '@roamtwice/domain';
 import { along, greatCircle, polyline, type Polyline } from '@roamtwice/simulation';
 import { localStyle } from '@/lib/map/style';
@@ -32,12 +40,15 @@ export const Globe = forwardRef<
     destinations: { id: string; name: string; lngLat: LngLat }[];
     onPick?: (id: string) => void;
     onFail?: (reason: string) => void;
+    /** An overlay (the destination card) the globe's focus point should stay clear of on wide screens. */
+    avoid?: RefObject<HTMLElement | null>;
   }
->(function Globe({ routes, destinations, onPick, onFail }, ref) {
+>(function Globe({ routes, destinations, onPick, onFail, avoid }, ref) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<MLMap | null>(null);
   const reduced = useReducedMotion();
   const { lowPower } = usePrefs();
+  const [loaded, setLoaded] = useState(false);
   const interacted = useRef(false);
   const pickRef = useRef(onPick);
   pickRef.current = onPick;
@@ -76,12 +87,16 @@ export const Globe = forwardRef<
       fadeDuration: 0,
     });
     map.current = m;
-    const pad = () =>
+    // Centre the globe (and every fly-to) in the space between the copy and the destination card.
+    const pad = () => {
+      const card = avoid?.current?.getBoundingClientRect();
+      const right = card?.width ? Math.max(0, Math.round(window.innerWidth - card.left)) : 0;
       m.setPadding(
         window.innerWidth >= 768
-          ? { left: Math.round(window.innerWidth * 0.38), top: 0, right: 0, bottom: 0 }
+          ? { left: Math.round(window.innerWidth * 0.38), top: 0, right, bottom: 0 }
           : { left: 0, top: 0, right: 0, bottom: Math.round(window.innerHeight * 0.35) },
       );
+    };
     pad();
     window.addEventListener('resize', pad);
     m.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'bottom-right');
@@ -204,23 +219,30 @@ export const Globe = forwardRef<
       });
       m.on('mouseenter', 'dest-ring', () => (m.getCanvas().style.cursor = 'pointer'));
       m.on('mouseleave', 'dest-ring', () => (m.getCanvas().style.cursor = ''));
+      // One traveller dot per corridor. Animated, they travel along it; with reduced motion they
+      // are drawn once, part-way along each corridor, and the globe does not spin.
+      const comets = (fraction: (i: number) => number) =>
+        (m.getSource('comets') as GeoJSONSource | undefined)?.setData({
+          type: 'FeatureCollection',
+          features: lines.map((l, i) => ({
+            type: 'Feature' as const,
+            properties: { color: routes[i]!.color },
+            geometry: {
+              type: 'Point' as const,
+              coordinates: along(l, fraction(i)).lngLat as unknown as number[],
+            },
+          })),
+        });
+      setLoaded(true);
+      if (reduced) {
+        comets((i) => (0.5 + i * 0.17) % 1);
+        return;
+      }
       const t0 = performance.now();
       const frame = (now: number) => {
         const tt = (now - t0) / 1000;
-        const feats = lines.map((l, i) => ({
-          type: 'Feature' as const,
-          properties: { color: routes[i]!.color },
-          geometry: {
-            type: 'Point' as const,
-            coordinates: along(l, (((tt / (6 + i)) % 1) + i * 0.17) % 1)
-              .lngLat as unknown as number[],
-          },
-        }));
-        (m.getSource('comets') as GeoJSONSource | undefined)?.setData({
-          type: 'FeatureCollection',
-          features: reduced ? [] : feats,
-        });
-        if (!interacted.current && !reduced && m.getZoom() < 4) {
+        comets((i) => (((tt / (6 + i)) % 1) + i * 0.17) % 1);
+        if (!interacted.current && m.getZoom() < 4) {
           const c = m.getCenter();
           m.setCenter([c.lng + 0.015, c.lat]);
         }
@@ -230,6 +252,7 @@ export const Globe = forwardRef<
     });
     return () => {
       cancelAnimationFrame(raf);
+      setLoaded(false);
       window.removeEventListener('resize', pad);
       m.remove();
       map.current = null;
@@ -245,6 +268,7 @@ export const Globe = forwardRef<
         role="application"
         aria-label="Interactive globe. Drag to rotate; use the destination list for keyboard access."
       />
+      {!loaded && <MapLoading variant="globe" label="Loading the globe…" />}
     </div>
   );
 });
