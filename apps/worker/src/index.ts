@@ -7,6 +7,7 @@ import { createDb, type Prisma } from '@roamtwice/db';
 import { major, type PlanDocument, type PrivateInputs } from '@roamtwice/domain';
 import { defaultShocks, runStressAsync, type Shock } from '@roamtwice/simulation';
 import { createDecipheriv } from 'node:crypto';
+import { createServer } from 'node:http';
 import type { Story } from '@roamtwice/story';
 import { renderVideo, s3FromEnv, upload } from './render';
 
@@ -297,10 +298,41 @@ for (const w of [simulation, ops, render]) {
 }
 log.info('worker started');
 
+/**
+ * Liveness/readiness for container orchestrators. `/healthz/live` answers while the event loop runs;
+ * `/healthz/ready` also checks Redis, Postgres and that every queue consumer is running.
+ * Bound to WORKER_HEALTH_PORT (default 4100); set it to 0 to disable.
+ */
+const HEALTH_PORT = Number(process.env.WORKER_HEALTH_PORT ?? 4100);
+const health =
+  HEALTH_PORT > 0
+    ? createServer((req, res) => {
+        const send = (code: number, body: object) => {
+          res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+          res.end(JSON.stringify(body));
+        };
+        if (req.url === '/healthz/live') return send(200, { status: 'ok' });
+        if (req.url !== '/healthz/ready') return send(404, { status: 'not_found' });
+        void (async () => {
+          const checks: Record<string, boolean> = {};
+          checks.redis = await redis
+            .ping()
+            .then((r) => r === 'PONG')
+            .catch(() => false);
+          checks.database = await db.$queryRaw`SELECT 1`.then(() => true).catch(() => false);
+          checks.consumers = [simulation, ops, render].every((w) => w.isRunning());
+          const ok = Object.values(checks).every(Boolean);
+          send(ok ? 200 : 503, { status: ok ? 'ready' : 'degraded', checks });
+        })();
+      }).listen(HEALTH_PORT, '0.0.0.0')
+    : null;
+health?.on('error', (err) => log.warn({ err: err.message }, 'health server unavailable'));
+
 async function shutdown(signal: string) {
   log.info({ signal }, 'worker shutting down');
   const force = setTimeout(() => process.exit(1), 20_000);
   force.unref();
+  health?.close();
   await Promise.allSettled([simulation.close(), ops.close(), render.close(), opsQueue.close()]);
   await Promise.allSettled([redis.quit(), db.$disconnect()]);
   process.exit(0);

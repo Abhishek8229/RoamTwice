@@ -191,6 +191,11 @@ export function useTripSocket(tripId: string, opts: { onRevoked?: () => void } =
       };
     };
     connect();
+    // Heartbeat keeps idle connections open through load balancers and CDNs (idle timeouts are
+    // minutes long) and surfaces a dead socket quickly so the reconnect path runs.
+    const heartbeat = setInterval(() => {
+      if (ws.current?.readyState === 1) ws.current.send(JSON.stringify({ type: 'ping' }));
+    }, 25_000);
     const prune = setInterval(
       () =>
         setPresence((cur) =>
@@ -202,6 +207,7 @@ export function useTripSocket(tripId: string, opts: { onRevoked?: () => void } =
       closed = true;
       if (timer) clearTimeout(timer);
       clearInterval(prune);
+      clearInterval(heartbeat);
       ws.current?.close();
     };
   }, [tripId, qc]);
