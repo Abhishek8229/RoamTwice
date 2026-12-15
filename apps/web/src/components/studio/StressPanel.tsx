@@ -5,6 +5,7 @@ import { Activity, Square } from 'lucide-react';
 import { useState } from 'react';
 import { RULES, type Perturbation, type RuleId } from '@roamtwice/domain';
 import { defaultShocks, drawPerturbations, type StressSummary } from '@roamtwice/simulation';
+import { StressPreview } from '@/components/sim/StressPreview';
 import { Badge, Button, ErrorNote } from '@/components/ui/primitives';
 import { toast } from '@/components/ui/Toast';
 import { api } from '@/lib/api';
@@ -138,6 +139,14 @@ export function StressPanel({
           </Button>
         </form>
       )}
+      <details className="rounded-2xl border border-white/10 p-3">
+        <summary className="cursor-pointer text-sm font-semibold">
+          Quick preview in this browser
+        </summary>
+        <div className="mt-2">
+          <StressPreview plan={head.document} onReplay={onReplay} />
+        </div>
+      </details>
       {preset === 'default' && (
         <details className="text-xs text-ink-300">
           <summary className="cursor-pointer">Assumptions used</summary>
