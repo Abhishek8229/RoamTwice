@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { currentUser, type AppDeps } from './context';
 import { httpDuration } from './lib/metrics';
 import { healthRoutes } from './routes/health';
+import { intakeRoutes } from './routes/intake';
 import { meRoutes } from './routes/me';
 import { tripRoutes } from './routes/trips';
 import { planRoutes } from './routes/plans';
@@ -174,6 +175,7 @@ export async function buildServer(
   travelRoutes(app, deps, opts.kick);
   jobRoutes(app, deps, opts.kick);
   discoverRoutes(app, deps);
+  intakeRoutes(app, deps);
   communityRoutes(app, deps, opts.kick);
   mediaRoutes(app, deps);
   recapRoutes(app, deps);

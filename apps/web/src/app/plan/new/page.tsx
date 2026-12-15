@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { Suspense, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowRight, HelpCircle, Lock, Sparkles } from 'lucide-react';
 import { interpretPrompt, type Interpretation } from '@roamtwice/domain';
 import { AppShell, Field, inputClass, PageTitle } from '@/components/AppShell';
@@ -22,7 +22,40 @@ function Intake() {
   const router = useRouter();
   const { data: session } = useSession();
   const [prompt, setPrompt] = useState(params.get('prompt') ?? '');
-  const interp: Interpretation = useMemo(() => interpretPrompt(prompt), [prompt]);
+  const parsed: Interpretation = useMemo(() => interpretPrompt(prompt), [prompt]);
+  const status = useQuery({
+    queryKey: ['intake-status'],
+    queryFn: () =>
+      api<{ model: { available: boolean; provider?: string } }>('/api/v1/intake/status'),
+    enabled: !!session?.user,
+    staleTime: 300_000,
+  });
+  const [refined, setRefined] = useState<{
+    prompt: string;
+    interpretation: Interpretation;
+    note: string;
+  } | null>(null);
+  const refine = useMutation({
+    mutationFn: () =>
+      api<{
+        interpretation: Interpretation;
+        model: { used: boolean; reason?: string; accepted?: string[]; rejected?: unknown[] };
+      }>('/api/v1/intake/interpret', { method: 'POST', json: { prompt } }),
+    onSuccess: (r) =>
+      setRefined({
+        prompt,
+        interpretation: r.interpretation,
+        note: r.model.used
+          ? `The model proposed ${r.model.accepted?.length ?? 0} addition(s) (marked AI) and ${r.model.rejected?.length ?? 0} were discarded because they were not in your words. Confirm before relying on them.`
+          : r.model.reason === 'quota'
+            ? 'Daily AI limit reached. Showing the parser’s reading; everything still works.'
+            : 'The AI service did not answer. Showing the parser’s reading; everything still works.',
+      }),
+    onError: (e: Error) => toast(e.message, 'risk'),
+  });
+  // A refinement applies only to the exact text it was made for.
+  const interp: Interpretation =
+    refined && refined.prompt === prompt ? refined.interpretation : parsed;
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -50,6 +83,7 @@ function Intake() {
     value: string;
     span: string;
     kind: 'hard' | 'soft' | 'assumption';
+    origin?: 'parser' | 'model';
   }[] = [
     ...(interp.partySize
       ? [
@@ -58,6 +92,7 @@ function Intake() {
             value: `${interp.partySize.value} people`,
             span: interp.partySize.span,
             kind: interp.partySize.kind,
+            origin: interp.partySize.origin,
           },
         ]
       : []),
@@ -66,6 +101,7 @@ function Intake() {
       value: `${o.value.city} × ${o.value.count}`,
       span: o.span,
       kind: o.kind,
+      origin: o.origin,
     })),
     ...(interp.durationDays
       ? [
@@ -74,6 +110,7 @@ function Intake() {
             value: `${interp.durationDays.value} days`,
             span: interp.durationDays.span,
             kind: interp.durationDays.kind,
+            origin: interp.durationDays.origin,
           },
         ]
       : []),
@@ -84,6 +121,7 @@ function Intake() {
             value: interp.month.value,
             span: interp.month.span,
             kind: interp.month.kind,
+            origin: interp.month.origin,
           },
         ]
       : []),
@@ -94,6 +132,7 @@ function Intake() {
             value: `${inr(interp.budgetPerPerson.value.amountMinor)} each`,
             span: interp.budgetPerPerson.span,
             kind: interp.budgetPerPerson.kind,
+            origin: interp.budgetPerPerson.origin,
           },
         ]
       : []),
@@ -104,6 +143,7 @@ function Intake() {
             value: interp.destination.value,
             span: interp.destination.span,
             kind: interp.destination.kind,
+            origin: interp.destination.origin,
           },
         ]
       : []),
@@ -112,12 +152,14 @@ function Intake() {
       value: i.value,
       span: i.span,
       kind: i.kind,
+      origin: i.origin,
     })),
     ...interp.constraints.map((c) => ({
       label: c.value.type.replace(/_/g, ' '),
       value: c.value.detail,
       span: c.span,
       kind: c.kind,
+      origin: c.origin,
     })),
   ];
 
@@ -130,7 +172,7 @@ function Intake() {
             <Field
               id="prompt"
               label="Your request"
-              hint="Edit freely — the interpretation updates as you type. Nothing is sent to an AI model in this mode."
+              hint="Edit freely — the interpretation updates as you type. Nothing is sent to an AI model unless you choose Refine with AI."
             >
               <textarea
                 id="prompt"
@@ -141,10 +183,31 @@ function Intake() {
                 maxLength={2000}
               />
             </Field>
-            <p className="mt-2 flex items-center gap-1.5 text-xs text-ink-400">
-              <Sparkles className="size-3.5" /> Deterministic parser (model-free). Values below are
-              suggestions until you confirm them.
-            </p>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-xs text-ink-400">
+                <Sparkles className="size-3.5" />
+                {refined && refined.prompt === prompt
+                  ? refined.note
+                  : 'Deterministic parser (model-free). Values below are suggestions until you confirm them.'}
+              </p>
+              {status.data?.model.available && prompt.trim() && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={refine.isPending}
+                  disabled={refined?.prompt === prompt}
+                  onClick={() => refine.mutate()}
+                >
+                  Refine with AI
+                </Button>
+              )}
+            </div>
+            {session?.user && status.data && !status.data.model.available && (
+              <p className="mt-1 text-xs text-ink-500">
+                AI refinement is off on this server (no provider configured). Planning works fully
+                without it.
+              </p>
+            )}
           </Card>
           <Card>
             <h2 className="mb-3 font-display text-lg font-semibold">Constraints and preferences</h2>
@@ -163,6 +226,7 @@ function Intake() {
                     <span className="text-xs uppercase tracking-wide text-ink-400">{c.label}</span>
                     <span className="mx-1.5 font-semibold capitalize">{c.value}</span>
                     <Badge tone={KIND_TONE[c.kind]}>{KIND_LABEL[c.kind]}</Badge>
+                    {c.origin === 'model' && <Badge tone="unknown">AI · confirm</Badge>}
                   </li>
                 ))}
               </ul>

@@ -9,6 +9,7 @@ import { createStorage } from './lib/storage';
 import { buildServer } from './server';
 import { createDispatcher } from './services/outbox';
 import { createHub } from './ws/hub';
+import { createAiModel } from './services/ai';
 
 async function main() {
   const env = loadEnv();
@@ -41,6 +42,7 @@ async function main() {
         hub,
         storage,
         log,
+        ai: createAiModel(env),
       };
     },
     { kick: () => dispatcher?.kick() },

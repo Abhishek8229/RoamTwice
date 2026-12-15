@@ -10,6 +10,7 @@ import type { Cipher } from './lib/crypto';
 import type { Mailer } from './lib/mail';
 import type { Hub } from './ws/hub';
 import type { Storage } from './lib/storage';
+import type { AiModel } from './services/ai';
 
 export interface Queues {
   readonly simulation: Queue;
@@ -28,6 +29,8 @@ export interface AppDeps {
   readonly hub: Hub;
   readonly storage: Storage;
   readonly log: FastifyBaseLogger;
+  /** Optional intake model (F01); null when no provider is configured. */
+  readonly ai?: AiModel | null;
 }
 
 export interface SessionUser {

@@ -12,6 +12,7 @@ import { createStorage } from '../../src/lib/storage';
 import { buildServer } from '../../src/server';
 import { createDispatcher } from '../../src/services/outbox';
 import { createHub } from '../../src/ws/hub';
+import type { AiModel } from '../../src/services/ai';
 
 config({ path: resolve(import.meta.dirname, '../../../../.env'), quiet: true });
 
@@ -21,6 +22,8 @@ export interface Harness {
   mails: { to: string; subject: string; text: string }[];
   close: () => Promise<void>;
   drain: () => Promise<void>;
+  /** Swap the optional intake model (null = not configured). */
+  setAi: (ai: AiModel | null) => void;
 }
 
 const TABLES = [
@@ -82,8 +85,12 @@ export async function startHarness(): Promise<Harness> {
     send: async (to, subject, text) => void mails.push({ to, subject, text }),
   };
   const dispatcher = createDispatcher(db, pub, console);
+  let ai: AiModel | null = null;
   const { app } = await buildServer(
     (log) => ({
+      get ai() {
+        return ai;
+      },
       env,
       db,
       redis,
@@ -103,6 +110,9 @@ export async function startHarness(): Promise<Harness> {
     db,
     mails,
     drain: () => dispatcher.drain(),
+    setAi: (next) => {
+      ai = next;
+    },
     close: async () => {
       await app.close();
       await Promise.allSettled([

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MockLanguageModelV4 } from 'ai/test';
 import { as, startHarness, user, type Harness } from './harness';
 
 let h: Harness;
@@ -178,6 +179,62 @@ describe('post-trip learning (F08)', () => {
     const off = await api.post(`/api/v1/trips/${t.tripId}/me/learn`, {});
     expect(off.body).toEqual({ personalization: false, suggestions: [] });
     expect((await api.get('/api/v1/me')).body.profile.suggestions).toEqual([]);
+  });
+});
+describe('optional intake model (F01)', () => {
+  const mock = (reply: () => Promise<string>) => ({
+    provider: 'mock',
+    modelId: 'mock-1',
+    model: new MockLanguageModelV4({
+      doGenerate: async () => ({
+        content: [{ type: 'text' as const, text: await reply() }],
+        finishReason: { unified: 'stop' as const, raw: undefined },
+        usage: {
+          inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+          outputTokens: { total: 1, text: 1, reasoning: undefined },
+        },
+        warnings: [],
+      }),
+    }),
+  });
+  const prompt =
+    'A group of four cousins, quiet riverside break near Rishikesh, leaving from Noida.';
+
+  it('works without a model, revalidates model output, and falls back when it fails', async () => {
+    const u = as(h, await user(h, 'Asker'));
+    h.setAi(null);
+    const off = await u.post('/api/v1/intake/interpret', { prompt });
+    expect(off.body.model).toEqual({ used: false, reason: 'not_configured' });
+    expect(off.body.interpretation.origins[0].value.city).toBe('Noida');
+
+    h.setAi(
+      mock(async () =>
+        JSON.stringify({
+          partySize: { value: 4, span: 'A group of four' },
+          origins: [],
+          durationDays: null,
+          month: null,
+          destination: { value: 'Manali', span: 'trip to Manali' }, // invented: not in the text
+          interests: [{ value: 'riverside', span: 'quiet riverside break' }],
+          constraints: [],
+        }),
+      ),
+    );
+    const on = await u.post('/api/v1/intake/interpret', { prompt });
+    expect(on.body.model.used).toBe(true);
+    expect(on.body.interpretation.partySize).toMatchObject({ value: 4, origin: 'model' });
+    expect(on.body.interpretation.destination?.value).not.toBe('Manali');
+    expect(on.body.model.rejected).toContainEqual({
+      field: 'destination',
+      reason: 'not quoted from your request',
+    });
+
+    h.setAi(mock(async () => Promise.reject(new Error('provider down'))));
+    const down = await u.post('/api/v1/intake/interpret', { prompt });
+    expect(down.status).toBe(200);
+    expect(down.body.model).toEqual({ used: false, reason: 'unavailable' });
+    expect(down.body.interpretation.origins[0].value.city).toBe('Noida');
+    h.setAi(null);
   });
 });
 describe('revisions, stale writes and idempotency (stage 8)', () => {
