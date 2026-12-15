@@ -110,6 +110,12 @@ export const PerturbationSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('event.close'), eventId: z.string().max(120) }),
   z.object({
+    type: z.literal('experience.add'),
+    afterEventId: z.string().max(120),
+    title: z.string().min(1).max(120),
+    durationMin: z.number().int().min(5).max(720),
+  }),
+  z.object({
     type: z.literal('weather.rain'),
     dayId: z.string().max(120),
     slowdownPct: z.number().int().min(0).max(200).optional(),

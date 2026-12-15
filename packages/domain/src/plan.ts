@@ -224,6 +224,13 @@ export type Perturbation =
     }
   | { readonly type: 'charge.unavailable'; readonly chargeId: string }
   | { readonly type: 'charge.increase'; readonly chargeId: string; readonly pct: number }
-  | { readonly type: 'transport.missed'; readonly eventId: string };
+  | { readonly type: 'transport.missed'; readonly eventId: string }
+  /** What-if: insert an extra experience right after an existing stop (pushes later stops). */
+  | {
+      readonly type: 'experience.add';
+      readonly afterEventId: string;
+      readonly title: string;
+      readonly durationMin: number;
+    };
 
 export type PerturbationType = Perturbation['type'];

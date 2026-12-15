@@ -49,6 +49,8 @@ export function perturbationKey(p: Perturbation): string {
       return `increase:${p.chargeId}`;
     case 'transport.missed':
       return `missed:${p.eventId}`;
+    case 'experience.add':
+      return 'add:experience';
   }
 }
 

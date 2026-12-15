@@ -157,6 +157,17 @@ export function implicitLevers(plan: PlanDocument, scenario: readonly Perturbati
   const out: Lever[] = [];
   const eventsById = new Map(plan.events.map((e) => [e.id, e]));
   for (const p of scenario) {
+    if (p.type === 'experience.add') {
+      // The added stop is a wish, so the repair search may suggest dropping it again.
+      const id = addedExperienceId(p);
+      if (!out.some((l) => l.kind === 'event.skip' && l.eventId === id))
+        out.push({
+          id: `auto-skip-${id}`,
+          kind: 'event.skip',
+          eventId: id,
+          label: `Skip ${p.title} (added)`,
+        });
+    }
     if (p.type === 'event.close') {
       const ev = eventsById.get(p.eventId);
       if (ev && !plan.levers.some((l) => l.kind === 'event.skip' && l.eventId === p.eventId)) {
@@ -206,6 +217,48 @@ export function implicitLevers(plan: PlanDocument, scenario: readonly Perturbati
 
 export function allLevers(plan: PlanDocument, scenario: readonly Perturbation[]): Lever[] {
   return [...plan.levers, ...implicitLevers(plan, scenario)];
+}
+
+/** Stable id of the stop an `experience.add` what-if inserts. */
+export const addedExperienceId = (p: { afterEventId: string; title: string }) =>
+  `whatif-${p.afterEventId}-${hashOf(p.title).slice(0, 6)}`;
+
+/**
+ * Apply what-if additions (F03 "add an experience") to a copy of the plan: the new stop follows
+ * the chosen stop, at the same place and with the same people, and everything that followed that
+ * stop now follows the new one. The stored plan is never changed.
+ */
+export function withScenarioAdditions(
+  plan: PlanDocument,
+  scenario: readonly Perturbation[],
+): PlanDocument {
+  const adds = scenario.filter(
+    (p): p is Extract<Perturbation, { type: 'experience.add' }> => p.type === 'experience.add',
+  );
+  if (!adds.length) return plan;
+  let events = [...plan.events];
+  for (const a of adds) {
+    const base = events.find((e) => e.id === a.afterEventId);
+    const id = addedExperienceId(a);
+    if (!base || events.some((e) => e.id === id)) continue;
+    const added: PlanEvent = {
+      id,
+      dayId: base.dayId,
+      kind: 'activity',
+      title: a.title,
+      placeId: base.placeId ?? base.toPlaceId,
+      attendees: base.attendees,
+      after: [base.id],
+      durationMin: a.durationMin,
+      experience: true,
+      provenance: { label: 'user_supplied', source: 'What-if: added experience' },
+    };
+    events = events.map((e) =>
+      e.after.includes(base.id) ? { ...e, after: e.after.map((x) => (x === base.id ? id : x)) } : e,
+    );
+    events.splice(events.indexOf(base) + 1, 0, added);
+  }
+  return { ...plan, events };
 }
 
 function buildEffective(plan: PlanDocument, opts: EvaluateOptions): Effective {
@@ -496,6 +549,7 @@ export function evaluate(
   priv: PrivateInputs,
   opts: EvaluateOptions = {},
 ): EngineResult {
+  plan = withScenarioAdditions(plan, opts.scenario ?? []);
   const eff = buildEffective(plan, opts);
   const issues: Issue[] = [];
   const places = new Map(plan.places.map((p) => [p.id, p]));
