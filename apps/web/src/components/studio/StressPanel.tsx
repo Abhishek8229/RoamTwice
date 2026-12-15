@@ -13,6 +13,7 @@ import { canEdit, type BranchHead } from '@/lib/trip';
 
 interface Run {
   id: string;
+  branchId: string;
   revisionId: string;
   config: { seed: number; runs: number; repair: boolean; preset: string };
   status: string;
@@ -27,11 +28,13 @@ export function StressPanel({
   tripId,
   head,
   branchId,
+  branches,
   onReplay,
 }: {
   tripId: string;
   head: BranchHead;
   branchId: string;
+  branches: { id: string; name: string; headRevision: number | null }[];
   onReplay: (s: Perturbation[]) => void;
 }) {
   const qc = useQueryClient();
@@ -48,11 +51,16 @@ export function StressPanel({
         : false,
   });
   const start = useMutation({
-    mutationFn: () =>
-      api<{ runId: string }>(`/api/v1/trips/${tripId}/branches/${branchId}/stress`, {
-        method: 'POST',
-        json: { seed, runs, preset, repair, baseRevision: head.revision.number },
-      }),
+    mutationFn: (target?: { branchId: string; revision: number; config: Run['config'] }) =>
+      api<{ runId: string }>(
+        `/api/v1/trips/${tripId}/branches/${target?.branchId ?? branchId}/stress`,
+        {
+          method: 'POST',
+          json: target
+            ? { ...target.config, baseRevision: target.revision }
+            : { seed, runs, preset, repair, baseRevision: head.revision.number },
+        },
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['stress', tripId] }),
     onError: (e: Error) => toast(e.message, 'risk'),
   });
@@ -60,7 +68,8 @@ export function StressPanel({
     api(`/api/v1/trips/${tripId}/stress/${id}/cancel`, { method: 'POST' }).then(() =>
       qc.invalidateQueries({ queryKey: ['stress', tripId] }),
     );
-  const latest = list.data?.items[0];
+  // Each branch has its own results; another branch's run appears only in the comparison.
+  const latest = list.data?.items.find((r) => r.branchId === branchId);
   const s = latest?.summary;
   const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 100)}%` : '—');
 
@@ -75,7 +84,7 @@ export function StressPanel({
           className="grid grid-cols-2 gap-2 rounded-2xl bg-white/5 p-3"
           onSubmit={(e) => {
             e.preventDefault();
-            start.mutate();
+            start.mutate(undefined);
           }}
         >
           <label className="text-xs text-ink-300">
@@ -277,6 +286,106 @@ export function StressPanel({
                   {s.fragileDay.failures} failing runs)
                 </p>
               )}
+            </div>
+          )}
+          {s.sensitivity?.length > 0 && (
+            <div>
+              <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-400">
+                Sensitivity to assumptions
+              </h4>
+              <ul className="space-y-1 text-xs">
+                {s.sensitivity.slice(0, 5).map((x) => (
+                  <li key={x.shockId}>
+                    <span className="font-mono">{x.shockId}</span>: broke a constraint in{' '}
+                    {x.failedWhenFired}/{x.fired} runs when it happened (
+                    {pct(x.failedWhenFired, x.fired)}) vs {x.failedWhenNotFired}/{x.notFired} when
+                    it did not ({pct(x.failedWhenNotFired, x.notFired)}).
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1 text-xs text-ink-400">
+                Counts from the same runs, sorted by the gap. Shocks can overlap, so this shows
+                association, not cause.
+              </p>
+            </div>
+          )}
+          {latest.status === 'completed' && branches.length > 1 && (
+            <div aria-label="Compare branches under the same conditions">
+              <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-400">
+                Same conditions on other versions
+              </h4>
+              <p className="mb-1 text-xs text-ink-400">
+                Seed {latest.config.seed}, {latest.config.runs} runs: each run draws the same delay,
+                rain and price shocks wherever the plans share a day, leg or charge.
+              </p>
+              <table className="w-full text-xs">
+                <thead className="text-ink-400">
+                  <tr>
+                    <th className="text-left font-medium">Version</th>
+                    <th className="text-right font-medium">All constraints</th>
+                    <th className="text-right font-medium">Return buffer</th>
+                    <th className="text-right font-medium">Mean extra</th>
+                  </tr>
+                </thead>
+                <tbody className="[&_td]:py-1">
+                  {branches.map((b) => {
+                    const r =
+                      b.id === branchId
+                        ? latest
+                        : list.data?.items.find(
+                            (x) =>
+                              x.branchId === b.id &&
+                              x.status === 'completed' &&
+                              x.config.seed === latest.config.seed &&
+                              x.config.runs === latest.config.runs &&
+                              x.config.preset === latest.config.preset &&
+                              x.config.repair === latest.config.repair,
+                          );
+                    const rs = r?.summary;
+                    const pending = list.data?.items.some(
+                      (x) =>
+                        x.branchId === b.id && (x.status === 'queued' || x.status === 'running'),
+                    );
+                    return (
+                      <tr key={b.id} className={b.id === branchId ? 'font-semibold' : ''}>
+                        <td>{b.name}</td>
+                        {rs ? (
+                          <>
+                            <td className="text-right font-mono">
+                              {rs.counts.allConstraints}/{rs.completed}
+                            </td>
+                            <td className="text-right font-mono">
+                              {rs.counts.returnWithBuffer.yes}/{rs.completed}
+                            </td>
+                            <td className="text-right font-mono">{inr(rs.extraCost.meanMinor)}</td>
+                          </>
+                        ) : (
+                          <td colSpan={3} className="text-right">
+                            {pending ? (
+                              'running…'
+                            ) : canEdit(head.me.role) && b.headRevision !== null ? (
+                              <button
+                                className="text-saffron hover:underline"
+                                onClick={() =>
+                                  start.mutate({
+                                    branchId: b.id,
+                                    revision: b.headRevision!,
+                                    config: latest.config,
+                                  })
+                                }
+                              >
+                                Run the same test on {b.name}
+                              </button>
+                            ) : (
+                              'not run'
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
           {s.exampleFailure !== null && latest.config.preset !== 'none' && (

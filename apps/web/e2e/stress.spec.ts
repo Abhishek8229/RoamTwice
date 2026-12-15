@@ -1,6 +1,56 @@
 import { expect, test } from '@playwright/test';
 import { signUpVerified } from './helpers';
 
+/** F09: two branches are stress-tested under the same seeded conditions and compared side by side. */
+test('compares two versions under equivalent random conditions, with sensitivity', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(150_000);
+  await signUpVerified(context, 'Comparer');
+  const req = context.request;
+  const t = await (
+    await req.post('/api/v1/trips', { data: { source: 'sample', sampleId: 'jaipur' } })
+  ).json();
+  await page.goto(`/trips/${t.tripId}`);
+  await expect(page.getByRole('heading', { name: 'Jaipur weekend' })).toBeVisible();
+  await page.getByRole('tab', { name: 'History' }).click();
+  await page.getByLabel('New alternative name').fill('Packed Sunday');
+  await page.getByRole('button', { name: 'Branch', exact: true }).click();
+  await expect(page.getByText(/Packed Sunday · revision 1/).locator('visible=true')).toBeVisible();
+  const info = await (await req.get(`/api/v1/trips/${t.tripId}`)).json();
+  const main = info.branches.find((b: { kind: string }) => b.kind === 'main');
+
+  await page.getByRole('tab', { name: 'Stress' }).click();
+  await page.getByLabel('Runs').fill('200');
+  await page.getByLabel('Seed').fill('7');
+  await page.getByRole('button', { name: /Run stress test on revision 1/ }).click();
+  const results = page.getByRole('region', { name: 'Stress test results' });
+  await expect(results.getByText('completed', { exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(results.getByText('Sensitivity to assumptions')).toBeVisible();
+
+  const table = results.getByLabel('Compare branches under the same conditions');
+  await expect(table.getByText('Seed 7, 200 runs')).toBeVisible();
+  await table.getByRole('button', { name: `Run the same test on ${main.name}` }).click();
+  const mainRow = table.getByRole('row', { name: new RegExp(`^${main.name}`) });
+  await expect(mainRow.getByText(/\/200$/).first()).toBeVisible({ timeout: 60_000 });
+  // Identical documents under identical draws give identical counts.
+  const rowCounts = async (name: string) =>
+    (
+      await table
+        .getByRole('row', { name: new RegExp(`^${name}`) })
+        .locator('td')
+        .allInnerTexts()
+    ).slice(1);
+  expect(await rowCounts(main.name)).toEqual(await rowCounts('Packed Sunday'));
+  const runs = (await (await req.get(`/api/v1/trips/${t.tripId}/stress`)).json()).items as {
+    branchId: string;
+    config: { seed: number; runs: number };
+  }[];
+  expect(new Set(runs.map((r) => r.branchId)).size).toBe(2);
+  expect(runs.every((r) => r.config.seed === 7 && r.config.runs === 200)).toBe(true);
+});
+
 /** F09: a seeded stress run completes on the worker, counts reconcile, a rerun reproduces it, a failure replays, and a long run can be cancelled. */
 test('stress testing is reproducible, explainable and cancellable', async ({ page, context }) => {
   test.setTimeout(150_000);

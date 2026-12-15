@@ -375,6 +375,7 @@ export function TripStudio({ tripId }: { tripId: string }) {
               tripId={tripId}
               head={head.data}
               branchId={branchId!}
+              branches={trip.data.branches}
               onReplay={(s) => sb.commit({ scenario: s, choices: [] })}
             />
           ),

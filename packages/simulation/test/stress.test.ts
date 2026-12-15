@@ -46,6 +46,14 @@ describe('stress testing (F09)', () => {
     expect(rb.yes + rb.no + rb.unknown).toBe(1000);
     expect(s.histogram.reduce((x, h) => x + h.count, 0)).toBe(1000);
     expect(s.counts.allConstraints).toBeLessThan(1000);
+    // Sensitivity reconciles with the same denominators and with how often each shock fired.
+    const failed = 1000 - s.counts.allConstraints;
+    expect(s.sensitivity.length).toBeGreaterThan(0);
+    for (const x of s.sensitivity) {
+      expect(x.fired + x.notFired).toBe(1000);
+      expect(x.fired).toBe(s.shocksFired[x.shockId]);
+      expect(x.failedWhenFired + x.failedWhenNotFired).toBe(failed);
+    }
   });
 
   it('cancellation stops early and reports partial completion', () => {
