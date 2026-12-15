@@ -1,5 +1,4 @@
 @import 'tailwindcss';
-@import 'maplibre-gl/dist/maplibre-gl.css';
 
 /*
  * RoamTwice design tokens (see docs/DESIGN_SYSTEM.md).
@@ -149,6 +148,22 @@ body {
 .rise {
   animation: rise 420ms var(--ease-out) both;
 }
+/*
+ * Same entrance without the fade, for the hero copy that is the page's largest contentful paint:
+ * text that starts at opacity 0 is not counted until a later repaint, which on a slow phone waits
+ * for web fonts or hydration.
+ */
+@keyframes rise-slide {
+  from {
+    transform: translateY(8px);
+  }
+  to {
+    transform: none;
+  }
+}
+.rise-slide {
+  animation: rise-slide 420ms var(--ease-out) both;
+}
 
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -166,13 +181,6 @@ html[data-motion='reduced'] *::after {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
-}
-
-.maplibregl-ctrl-attrib {
-  font-size: 11px;
-}
-.maplibregl-ctrl-attrib a {
-  color: inherit;
 }
 
 .sr-only-focusable:not(:focus) {

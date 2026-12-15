@@ -1,6 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const reuse = !process.env.CI;
+// E2E_BASE_URL points the suite at servers that are already running (e.g. a second checkout on other
+// ports); the web servers below are then not started. Unset, the suite starts and uses :3000/:4000.
+const external = process.env.E2E_BASE_URL;
 const gpuArgs = [
   '--use-angle=swiftshader',
   '--enable-unsafe-swiftshader',
@@ -18,7 +21,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
-    baseURL: 'http://localhost:3000',
+    baseURL: external ?? 'http://localhost:3000',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     launchOptions: { args: gpuArgs },
@@ -51,37 +54,39 @@ export default defineConfig({
       testMatch: /crossbrowser\.spec\.ts/,
     },
   ],
-  webServer: [
-    {
-      command: 'pnpm --filter @roamtwice/api start',
-      url: 'http://localhost:4000/api/v1/health/live',
-      // A fixed moderator account for the moderation journey (only for this test server).
-      env: {
-        ...(process.env as Record<string, string>),
-        MODERATOR_EMAILS: 'moderator@e2e.example.test',
-      },
-      reuseExistingServer: reuse,
-      timeout: 120_000,
-      cwd: '../..',
-    },
-    // Recap rendering, stress runs and outbox fan-out need the job worker (same build CI ships).
-    // E2E_EXTERNAL_WORKER=1 uses an already running worker instead (e.g. the container image).
-    ...(process.env.E2E_EXTERNAL_WORKER
-      ? []
-      : [
-          {
-            command: 'pnpm --filter @roamtwice/worker start',
-            wait: { stdout: /worker started/ },
-            timeout: 120_000,
-            cwd: '../..',
+  webServer: external
+    ? []
+    : [
+        {
+          command: 'pnpm --filter @roamtwice/api start',
+          url: 'http://localhost:4000/api/v1/health/live',
+          // A fixed moderator account for the moderation journey (only for this test server).
+          env: {
+            ...(process.env as Record<string, string>),
+            MODERATOR_EMAILS: 'moderator@e2e.example.test',
           },
-        ]),
-    {
-      command: 'pnpm --filter @roamtwice/web start',
-      url: 'http://localhost:3000',
-      reuseExistingServer: reuse,
-      timeout: 180_000,
-      cwd: '../..',
-    },
-  ],
+          reuseExistingServer: reuse,
+          timeout: 120_000,
+          cwd: '../..',
+        },
+        // Recap rendering, stress runs and outbox fan-out need the job worker (same build CI ships).
+        // E2E_EXTERNAL_WORKER=1 uses an already running worker instead (e.g. the container image).
+        ...(process.env.E2E_EXTERNAL_WORKER
+          ? []
+          : [
+              {
+                command: 'pnpm --filter @roamtwice/worker start',
+                wait: { stdout: /worker started/ },
+                timeout: 120_000,
+                cwd: '../..',
+              },
+            ]),
+        {
+          command: 'pnpm --filter @roamtwice/web start',
+          url: 'http://localhost:3000',
+          reuseExistingServer: reuse,
+          timeout: 180_000,
+          cwd: '../..',
+        },
+      ],
 });

@@ -9,11 +9,14 @@ const bricolage = Bricolage_Grotesque({
   display: 'swap',
 });
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' });
+// Not preloaded: mono is only used for small figures (HUD clock, costs), never for the largest text,
+// and a preload in the root layout competes with the render-blocking CSS on every route.
 const mono = JetBrains_Mono({
   subsets: ['latin'],
   variable: '--font-mono',
   display: 'swap',
   weight: ['400', '600'],
+  preload: false,
 });
 
 export const metadata: Metadata = {

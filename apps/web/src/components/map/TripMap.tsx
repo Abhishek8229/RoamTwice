@@ -1,5 +1,8 @@
 'use client';
 
+import 'maplibre-gl/dist/maplibre-gl.css';
+import './map.css';
+import { MapLoading } from './MapLoading';
 import { ensureMaplibre } from '@/lib/map/maplibre';
 import type {
   GeoJSONSource,
@@ -646,6 +649,7 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
         role="application"
         aria-label="Trip map. Use the itinerary list for an accessible alternative."
       />
+      {!ready && <MapLoading variant="map" label="Loading map…" />}
     </div>
   );
 });

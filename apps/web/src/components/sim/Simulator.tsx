@@ -30,17 +30,14 @@ import { Itinerary } from './Itinerary';
 import { Timeline } from './Timeline';
 import { WhatIf, type RepairView } from './WhatIf';
 import { FlatMap } from '@/components/map/FlatMap';
+import { MapLoading } from '@/components/map/MapLoading';
 import type { TripMapHandle } from '@/components/map/TripMap';
 import { createClock, SPEEDS } from '@/lib/playback/clock';
 import { usePrefs, useReducedMotion } from '@/lib/prefs';
 
 const TripMap = dynamic(() => import('@/components/map/TripMap').then((m) => m.TripMap), {
   ssr: false,
-  loading: () => (
-    <div className="absolute inset-0 grid place-items-center bg-ink-950 text-sm text-ink-400">
-      Loading map…
-    </div>
-  ),
+  loading: () => <MapLoading variant="map" label="Loading map…" />,
 });
 
 // The panel is mounted once (side panel on desktop, sheet on phones) so its field ids stay unique.
@@ -96,7 +93,6 @@ export interface SimulatorProps {
 }
 
 export function Simulator(p: SimulatorProps) {
-  const clockStore = useMemo(() => createClock(), []);
   const mapRef = useRef<TripMapHandle>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [follow, setFollow] = useState<string | null>(null);
@@ -112,12 +108,22 @@ export function Simulator(p: SimulatorProps) {
   const prefs = usePrefs();
   const reduced = useReducedMotion();
   const desktop = useDesktop();
-  const playing = clockStore((s) => s.playing);
 
   // Preview shows the candidate; otherwise the current sandbox state.
   const previewResult = previewing ? p.repair?.[previewing]?.result : null;
   const shown = previewResult ?? p.current;
   const index = useMemo(() => buildPlayback(p.plan, shown), [p.plan, shown]);
+  // Opens on the last day (the one with the deadline). Seeded here rather than in an effect so the
+  // server-rendered HUD and timeline already show that moment.
+  const [clockStore] = useState(() =>
+    createClock({
+      start: index.start,
+      end: index.end,
+      t: p.current.dayStarts[p.plan.days[p.plan.days.length - 1]!.id] ?? index.start,
+      speed: SPEEDS.find((x) => x.id === speedId)!.value(index.end - index.start),
+    }),
+  );
+  const playing = clockStore((s) => s.playing);
   const riskEventIds = useMemo(
     () => [
       ...new Set(shown.issues.filter((i) => i.severity === 'hard').flatMap((i) => i.eventIds)),
@@ -126,15 +132,7 @@ export function Simulator(p: SimulatorProps) {
   );
 
   useEffect(() => {
-    const s = clockStore.getState();
-    const first = s.start === 0;
-    clockStore
-      .getState()
-      .setRange(
-        index.start,
-        index.end,
-        first ? (p.current.dayStarts[p.plan.days[p.plan.days.length - 1]!.id] ?? index.start) : s.t,
-      );
+    clockStore.getState().setRange(index.start, index.end, clockStore.getState().t);
     const sp = SPEEDS.find((x) => x.id === speedId)!;
     clockStore.getState().setSpeed(sp.value(index.end - index.start));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -248,6 +246,25 @@ export function Simulator(p: SimulatorProps) {
     s.seek(target ?? (dir > 0 ? s.end : s.start));
   };
 
+  // Keep the map's bottom controls (zoom, attribution, scale on phones) above the playback dock
+  // instead of underneath it; map.css reads the variable.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const root = rootRef.current;
+    const dock = dockRef.current;
+    if (!root || !dock) return;
+    const place = () =>
+      root.style.setProperty(
+        '--map-controls-bottom',
+        `${dock.offsetHeight + parseFloat(getComputedStyle(dock).bottom || '0')}px`,
+      );
+    place();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(place);
+    ro.observe(dock);
+    return () => ro.disconnect();
+  }, []);
   const hardCount = shown.issues.filter((i) => i.severity === 'hard').length;
   const evidenceCount = shown.issues.filter((i) => i.severity === 'evidence').length;
 
@@ -329,7 +346,7 @@ export function Simulator(p: SimulatorProps) {
   );
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden bg-ink-950">
+    <div ref={rootRef} className="relative h-dvh w-full overflow-hidden bg-ink-950">
       <main id="main" className="absolute inset-0">
         {fallback ? (
           <FlatMap
@@ -402,6 +419,7 @@ export function Simulator(p: SimulatorProps) {
       )}
       {/* Playback dock */}
       <section
+        ref={dockRef}
         className="glass absolute inset-x-3 bottom-3 z-30 rounded-card px-3 pb-3 pt-2 shadow-float md:left-[26.5rem]"
         aria-label="Playback"
       >

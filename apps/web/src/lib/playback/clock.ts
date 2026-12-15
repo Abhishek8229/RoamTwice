@@ -27,15 +27,21 @@ export interface ClockState {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export const createClock = () =>
+/**
+ * `initial` seeds the range, playhead and speed so the first render (including the server
+ * render) already shows the scene the player opens on, rather than epoch 0 until an effect runs.
+ */
+export const createClock = (
+  initial: { start: number; end: number; t?: number; speed?: number } = { start: 0, end: 1 },
+) =>
   create<ClockState>((set, get) => ({
-    t: 0,
-    start: 0,
-    end: 1,
+    t: clamp(initial.t ?? initial.start, initial.start, initial.end),
+    start: initial.start,
+    end: initial.end,
     playing: false,
-    speed: 1200,
+    speed: initial.speed ?? 1200,
     anchorReal: 0,
-    anchorSim: 0,
+    anchorSim: clamp(initial.t ?? initial.start, initial.start, initial.end),
     setRange: (start, end, t) =>
       set({
         start,
