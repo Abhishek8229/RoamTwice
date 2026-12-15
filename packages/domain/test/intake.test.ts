@@ -421,8 +421,7 @@ describe('discovery assessment and surprise (F01)', () => {
 
 describe('destination names (F01 coverage)', () => {
   it('recognises the expanded catalog and common alternative names', () => {
-    const d = (s: string, now = new Date('2026-12-01T00:00:00Z')) =>
-      interpretPrompt(s, now).destination?.value;
+    const d = (s: string) => interpretPrompt(s).destination?.value;
     expect(d('Three days in Kochi with my sister')).toBe('Kochi');
     expect(d('A weekend trip to cochin')).toBe('Kochi');
     expect(d('We want to visit Bangalore in March')).toBe('Bengaluru');
