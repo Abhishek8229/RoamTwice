@@ -14,3 +14,4 @@ export * from './commands';
 export * from './merge';
 export * from './intake';
 export * from './learn';
+export * from './generate';

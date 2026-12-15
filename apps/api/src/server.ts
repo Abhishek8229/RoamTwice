@@ -9,6 +9,7 @@ import { currentUser, type AppDeps } from './context';
 import { httpDuration } from './lib/metrics';
 import { healthRoutes } from './routes/health';
 import { intakeRoutes } from './routes/intake';
+import { itineraryRoutes } from './routes/itineraries';
 import { meRoutes } from './routes/me';
 import { tripRoutes } from './routes/trips';
 import { planRoutes } from './routes/plans';
@@ -183,6 +184,7 @@ export async function buildServer(
   jobRoutes(app, deps, opts.kick);
   discoverRoutes(app, deps);
   intakeRoutes(app, deps);
+  itineraryRoutes(app, deps);
   communityRoutes(app, deps, opts.kick);
   mediaRoutes(app, deps);
   recapRoutes(app, deps);

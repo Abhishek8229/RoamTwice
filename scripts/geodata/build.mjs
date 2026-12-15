@@ -4,6 +4,7 @@
  *
  *   pnpm geodata            # uses cached downloads in scripts/geodata/.cache when present
  *   pnpm geodata --refresh  # re-downloads
+ *   pnpm geodata --only=catalog  # one step only (naturalearth | routes | catalog)
  *
  * Sources (see docs/API_RESEARCH.md):
  *   - Natural Earth (public domain): land, lakes, rivers, populated places.
@@ -14,6 +15,7 @@
  * Outputs:
  *   apps/web/public/geo/*.geojson
  *   packages/fixtures/src/geo/jaipur-routes.osm.json
+ *   packages/fixtures/src/generated/catalog.json
  */
 import { mkdir, readFile, writeFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -58,9 +60,10 @@ const OVERPASS_MIRRORS = process.env.OVERPASS_URL
       'https://overpass.kumi.systems/api/interpreter',
       'https://overpass.private.coffee/api/interpreter',
       'https://overpass-api.de/api/interpreter',
+      'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
     ];
 
-async function overpass(query) {
+async function overpass(query, { timeoutMs } = {}) {
   for (let attempt = 1; attempt <= 6; attempt++) {
     const url = OVERPASS_MIRRORS[(attempt - 1) % OVERPASS_MIRRORS.length];
     try {
@@ -72,6 +75,7 @@ async function overpass(query) {
           accept: 'application/json',
         },
         body: new URLSearchParams({ data: query }),
+        signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
       });
       const text = await res.text();
       if (res.ok && text.trimStart().startsWith('{')) {
@@ -599,8 +603,398 @@ async function intercity() {
   return out;
 }
 
+// ---------------------------------------------------------------- Destination POI catalog
+const CATALOG_FILE = join(ROOT, 'packages', 'fixtures', 'src', 'generated', 'catalog.json');
+
+/** bbox = [south, west, north, east]; town plus close surroundings. */
+const CATALOG_DESTINATIONS = [
+  { id: 'jaipur', name: 'Jaipur', bbox: [26.84, 75.74, 27.0, 75.89] },
+  { id: 'rishikesh', name: 'Rishikesh', bbox: [30.06, 78.25, 30.16, 78.36] },
+  { id: 'mussoorie', name: 'Mussoorie', bbox: [30.42, 77.97, 30.5, 78.12] },
+  // Parvati valley around Kasol, including Manikaran.
+  { id: 'kasol', name: 'Kasol', bbox: [31.98, 77.28, 32.05, 77.4] },
+  // Manali town, Old Manali, Vashisht and up to Solang.
+  { id: 'manali', name: 'Manali', bbox: [32.2, 77.13, 32.33, 77.23] },
+  { id: 'udaipur', name: 'Udaipur', bbox: [24.53, 73.62, 24.65, 73.76] },
+  // Ghats, old city, BHU, Ramnagar Fort and Sarnath.
+  { id: 'varanasi', name: 'Varanasi', bbox: [25.25, 82.94, 25.39, 83.06] },
+  // Taj Mahal, Agra Fort, Itimad-ud-Daulah, Mehtab Bagh and Sikandra.
+  { id: 'agra', name: 'Agra', bbox: [27.12, 77.93, 27.24, 78.08] },
+];
+const MOUNTAIN_DESTINATIONS = new Set(['rishikesh', 'mussoorie', 'kasol', 'manali']);
+const CATALOG_LIMIT = 35;
+const FOOD_MAX = 8;
+const FOOD_MIN = 4;
+const OUTDOOR_MIN = 2;
+/** Soft cap per category so e.g. dozens of mapped viewpoints do not crowd out everything else. */
+const CATEGORY_SOFT_MAX = 12;
+
+function poiQuery([s, w, n, e], name) {
+  const nameRe = name.replace(/[^A-Za-z ]/g, '');
+  return `[out:json][timeout:100][bbox:${s},${w},${n},${e}];
+(
+  nwr["tourism"~"^(attraction|viewpoint|museum|gallery|zoo|theme_park)$"]["name"];
+  nwr["historic"~"^(fort|castle|palace|monument|memorial|temple|archaeological_site|ruins)$"]["name"];
+  nwr["amenity"="place_of_worship"]["name"];
+  nwr["leisure"~"^(park|garden|nature_reserve)$"]["name"];
+  nwr["natural"~"^(peak|waterfall|beach|hot_spring)$"]["name"];
+  nwr["waterway"="waterfall"]["name"];
+  nwr["man_made"="pier"]["name"~"ghat",i];
+  nwr["bridge"]["name"]["wikidata"];
+  nwr["amenity"~"^(restaurant|cafe)$"]["name"]["cuisine"];
+  nwr["amenity"~"^(restaurant|cafe)$"]["name"]["wikidata"];
+  nwr["amenity"~"^(restaurant|cafe)$"]["name"]["opening_hours"];
+  nwr["shop"="mall"]["name"];
+  nwr["amenity"="marketplace"]["name"];
+  node["place"~"^(city|town|village)$"]["name"~"${nameRe}",i];
+);
+out tags center qt;`;
+}
+
+const WORSHIP_CATEGORY = {
+  hindu: 'temple',
+  jain: 'temple',
+  buddhist: 'temple',
+  muslim: 'mosque',
+  sikh: 'gurdwara',
+  christian: 'church',
+};
+const CASTLE_CATEGORY = {
+  palace: 'palace',
+  stately: 'palace',
+  fortress: 'fort',
+  defensive: 'fort',
+};
+const label = (v) => v.replace(/_/g, ' ');
+
+/** Classify OSM tags into kind / category / interest tags; null when not catalog-worthy. */
+function classifyPoi(t, mountain) {
+  const worship =
+    t.amenity === 'place_of_worship' ? (WORSHIP_CATEGORY[t.religion] ?? 'place of worship') : null;
+  const culture = (category) => ({
+    kind: 'attraction',
+    category,
+    tags: worship || category === 'temple' ? ['culture', 'peaceful'] : ['culture'],
+  });
+  const view = (category) => ({
+    kind: 'viewpoint',
+    category,
+    // "mountains" only where there are mountains (a Taj Mahal viewpoint is not a mountain view).
+    tags:
+      mountain || category === 'peak'
+        ? ['mountains', 'nature', 'peaceful']
+        : ['nature', 'peaceful'],
+  });
+  const waterfall = t.natural === 'waterfall' || t.waterway === 'waterfall';
+  if (t.tourism === 'viewpoint' && !waterfall) return view('viewpoint');
+  if (t.natural === 'peak') return view('peak');
+  if (worship) return culture(worship);
+  if (t.historic === 'castle') return culture(CASTLE_CATEGORY[t.castle_type] ?? 'castle');
+  if (t.historic === 'fort' || t.historic === 'palace') return culture(t.historic);
+  if (t.tourism === 'museum' || t.tourism === 'gallery') return culture(t.tourism);
+  if (t.tourism === 'zoo') return { kind: 'attraction', category: 'zoo', tags: ['nature'] };
+  if (t.tourism === 'theme_park')
+    return { kind: 'attraction', category: 'theme park', tags: ['adventure'] };
+  if (t.historic && t.historic !== 'yes') return culture(label(t.historic));
+  if (waterfall)
+    return { kind: 'outdoor', category: 'waterfall', tags: ['nature', 'peaceful', 'adventure'] };
+  if (t.natural === 'hot_spring')
+    return { kind: 'outdoor', category: 'hot spring', tags: ['nature', 'peaceful'] };
+  if (t.natural === 'beach') return { kind: 'outdoor', category: 'beach', tags: ['beach'] };
+  if (['park', 'garden', 'nature_reserve'].includes(t.leisure)) {
+    const tags = ['nature', 'peaceful'];
+    if (mountain && t.leisure === 'nature_reserve') tags.push('mountains');
+    return { kind: 'outdoor', category: label(t.leisure), tags };
+  }
+  if (t.amenity === 'restaurant') return { kind: 'food', category: 'restaurant', tags: ['food'] };
+  if (t.amenity === 'cafe') return { kind: 'cafe', category: 'cafe', tags: ['food'] };
+  if (t.amenity === 'marketplace')
+    return { kind: 'market', category: 'market', tags: ['shopping'] };
+  if (t.shop === 'mall') return { kind: 'market', category: 'mall', tags: ['shopping'] };
+  if (t.man_made === 'pier' && /ghat/i.test(t.name ?? ''))
+    return { kind: 'attraction', category: 'ghat', tags: ['culture', 'peaceful'] };
+  if (t.tourism === 'attraction' && /\bghat\b/i.test(t.name ?? ''))
+    return { kind: 'attraction', category: 'ghat', tags: ['culture', 'peaceful'] };
+  if (t.tourism === 'attraction') return culture(t.historic ? 'historic site' : 'attraction');
+  if (t.bridge && t.wikidata) return culture('bridge');
+  return null;
+}
+
+function scorePoi(t) {
+  let s = t.wikidata || t.wikipedia ? 3 : 0;
+  if (['attraction', 'viewpoint', 'museum'].includes(t.tourism) || t.historic) s += 2;
+  if (t.opening_hours) s += 1;
+  return s;
+}
+
+/** Places of worship are everywhere; only the notable ones compete on equal terms. */
+const notableWorship = (t) =>
+  Boolean(
+    t.tourism || t.historic || t.wikidata || t.wikipedia || t.wikimedia_commons || t.heritage,
+  );
+
+const STOPWORDS = new Set(['the', 'of', 's', 'ka', 'ki', 'ke', 'and']);
+/** Comparison key: ASCII tokens, apostrophes and stopwords dropped, squashed, sorted (order-insensitive). */
+const normName = (s) =>
+  s
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['\u2019`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((x) => x && !STOPWORDS.has(x))
+    // Squash transliteration variants: Dashashvamedh / Dasaswamedh, Laxman / Lakshman.
+    .map((x) =>
+      x
+        .replace(/ks/g, 'x')
+        .replace(/h/g, '')
+        .replace(/v/g, 'w')
+        .replace(/(.)\1+/g, '$1'),
+    )
+    .sort()
+    .join(' ');
+
+const GENERIC = new Set(
+  normName(
+    'park garden gate entrance no ghat viewpoint view point valley waterfall falls temple mandir gurudwara gurdwara mosque church cafe restaurant market aarti children',
+  ).split(' '),
+);
+/** Names that say nothing ("Gurudwara", "entrance gate 1", "Manali viewpoint", "Zoo Ticket Office"). */
+function genericName(name, destName, kind) {
+  if (/\b(entrance|gate (no\.? )?\d+|parking|toilets?|ticket)\b/i.test(name)) return true;
+  // Park furniture and park gates mapped as their own named parks ("slide", "... vatika gate").
+  if (kind === 'outdoor' && /\b(gate|slide|swing)\b/i.test(name)) return true;
+  const own = new Set(normName(destName).split(' '));
+  return normName(name)
+    .split(' ')
+    .every((x) => GENERIC.has(x) || own.has(x) || /^\d+$/.test(x));
+}
+
+const tokens = (norm) => new Set(norm.split(' '));
+const subset = (a, b) => [...a].every((x) => b.has(x));
+
+function similarNames(a, b) {
+  const ta = tokens(a);
+  const tb = tokens(b);
+  if (subset(ta, tb) || subset(tb, ta)) return true;
+  const inter = [...ta].filter((x) => tb.has(x)).length;
+  return inter / (ta.size + tb.size - inter) >= 0.5;
+}
+
+/** A specific (3+ word) name whose words all appear in the other name. */
+function containedName(a, b) {
+  const ta = tokens(a);
+  const tb = tokens(b);
+  return Math.min(ta.size, tb.size) >= 3 && (subset(ta, tb) || subset(tb, ta));
+}
+
+function curateDestination(dest, osm) {
+  const mountain = MOUNTAIN_DESTINATIONS.has(dest.id);
+  const [s, w, n, e] = dest.bbox;
+  const bboxCentre = [round((w + e) / 2), round((s + n) / 2)];
+
+  // Stay area: the destination's own place node (city > town > village), nearest the bbox centre.
+  const rank = { city: 0, town: 1, village: 2 };
+  const placeNodes = osm.elements
+    .filter((el) => {
+      const t = el.tags ?? {};
+      if (el.type !== 'node' || !(t.place in rank)) return false;
+      return [t.name, t['name:en']].some((x) => x && normName(x) === normName(dest.name));
+    })
+    .sort(
+      (a, b) =>
+        rank[a.tags.place] - rank[b.tags.place] ||
+        haversine([a.lon, a.lat], bboxCentre) - haversine([b.lon, b.lat], bboxCentre),
+    );
+  const centre = placeNodes[0] ? [round(placeNodes[0].lon), round(placeNodes[0].lat)] : bboxCentre;
+
+  const candidates = [];
+  for (const el of osm.elements) {
+    const t = el.tags ?? {};
+    if (t.place && !t.tourism && !t.historic) continue;
+    const name = (t['name:en'] || t.name || '').trim();
+    if (!name) continue;
+    const lon = el.lon ?? el.center?.lon;
+    const lat = el.lat ?? el.center?.lat;
+    if (typeof lon !== 'number' || typeof lat !== 'number') continue;
+    // Large areas (wildlife sanctuaries) can have their centre far outside the box.
+    if (lat < s || lat > n || lon < w || lon > e) continue;
+    const cls = classifyPoi(t, mountain);
+    if (!cls) continue;
+    const norm = normName(name);
+    if (!norm || genericName(name, dest.name, cls.kind)) continue;
+    const variants = new Set(
+      [t.name, t['name:en'], t.alt_name, t.official_name, t.old_name]
+        .filter(Boolean)
+        .map(normName)
+        .filter(Boolean),
+    );
+    candidates.push({
+      poi: {
+        id: `osm-${el.type}-${el.id}`,
+        osm: `${el.type}/${el.id}`,
+        name,
+        kind: cls.kind,
+        lngLat: [round(lon), round(lat)],
+        tags: cls.tags,
+        category: cls.category,
+        wikidata: t.wikidata ?? null,
+        openingHours: t.opening_hours ?? null,
+      },
+      score: scorePoi(t),
+      fallback: t.amenity === 'place_of_worship' && !notableWorship(t),
+      richness: Object.keys(t).length,
+      norm,
+      variants,
+      type: el.type,
+      num: el.id,
+    });
+  }
+  // Prominence: summed score of other notable candidates within 400 m (the tourist core).
+  for (const c of candidates) {
+    c.prominence = 0;
+    for (const d of candidates)
+      if (d !== c && !d.fallback && haversine(c.poi.lngLat, d.poi.lngLat) < 400)
+        c.prominence += d.score;
+  }
+  // Best first; ties broken by prominence, how well-mapped the element is, then OSM id.
+  const typeOrder = { relation: 0, way: 1, node: 2 };
+  candidates.sort(
+    (a, b) =>
+      Number(a.fallback) - Number(b.fallback) ||
+      b.score - a.score ||
+      b.prominence - a.prominence ||
+      b.richness - a.richness ||
+      typeOrder[a.type] - typeOrder[b.type] ||
+      a.num - b.num,
+  );
+
+  // De-duplicate: same wikidata item, same normalised name (any name variant), similar names
+  // within 80 m, or a specific (3+ word) name contained in another one anywhere in the box.
+  const kept = [];
+  const seen = new Set();
+  const seenWikidata = new Set();
+  for (const c of candidates) {
+    if ([...c.variants, c.norm].some((v) => seen.has(v))) continue;
+    if (c.poi.wikidata && seenWikidata.has(c.poi.wikidata)) continue;
+    const dup = kept.some(
+      (k) =>
+        (haversine(k.poi.lngLat, c.poi.lngLat) < 80 && similarNames(k.norm, c.norm)) ||
+        containedName(k.norm, c.norm),
+    );
+    if (dup) continue;
+    for (const v of [...c.variants, c.norm]) seen.add(v);
+    if (c.poi.wikidata) seenWikidata.add(c.poi.wikidata);
+    kept.push(c);
+  }
+
+  const isFood = (c) => c.poi.kind === 'food' || c.poi.kind === 'cafe';
+  const isOpen = (c) => c.poi.kind === 'viewpoint' || c.poi.kind === 'outdoor';
+  const main = kept.filter((c) => !c.fallback);
+  const chosen = new Set([
+    ...main.filter(isFood).slice(0, FOOD_MIN),
+    ...main.filter(isOpen).slice(0, OUTDOOR_MIN),
+  ]);
+  const count = (pred) => [...chosen].filter(pred).length;
+  const take = (pool, capped) => {
+    for (const c of pool) {
+      if (chosen.size >= CATALOG_LIMIT) return;
+      if (chosen.has(c)) continue;
+      if (isFood(c) && count(isFood) >= FOOD_MAX) continue;
+      if (capped && count((x) => x.poi.category === c.poi.category) >= CATEGORY_SOFT_MAX) continue;
+      chosen.add(c);
+    }
+  };
+  take(main, true); // best-scored, with per-category soft cap
+  take(main, false); // fill any remaining slots
+  take(kept, false); // sparse destinations: lesser-known places of worship
+  const pois = kept.filter((c) => chosen.has(c)).map((c) => c.poi);
+
+  return {
+    id: dest.id,
+    name: dest.name,
+    zone: 'Asia/Kolkata',
+    center: centre,
+    bbox: dest.bbox,
+    stay: { name: `Central ${dest.name} (stay area)`, lngLat: centre },
+    pois,
+  };
+}
+
+async function catalog() {
+  console.log('OpenStreetMap - destination POI catalog (ODbL)');
+  let previous = new Map();
+  if (await exists(CATALOG_FILE)) {
+    try {
+      const old = JSON.parse(await readFile(CATALOG_FILE, 'utf8'));
+      previous = new Map(old.destinations.map((d) => [d.id, d]));
+    } catch {
+      // Unreadable previous catalog: rebuild from scratch.
+    }
+  }
+  const destinations = [];
+  const failed = [];
+  let fetched = false;
+  for (const dest of CATALOG_DESTINATIONS) {
+    // Be polite to the public Overpass instances: one query at a time with a pause in between.
+    if (fetched) await new Promise((r) => setTimeout(r, 5000));
+    fetched = false;
+    try {
+      const osm = await cached(`osm_poi_${dest.id}.json`, () => {
+        fetched = true;
+        return overpass(poiQuery(dest.bbox, dest.name), { timeoutMs: 120000 });
+      });
+      const entry = curateDestination(dest, osm);
+      const counts = {};
+      for (const p of entry.pois) counts[p.kind] = (counts[p.kind] ?? 0) + 1;
+      console.log(
+        `  ${dest.id}: ${entry.pois.length} POIs from ${osm.elements.length} elements ${JSON.stringify(counts)}`,
+      );
+      destinations.push(entry);
+    } catch (err) {
+      console.warn(`  ${dest.id} FAILED: ${err.message}`);
+      failed.push(dest.id);
+      if (previous.has(dest.id)) {
+        console.warn(`  ${dest.id}: keeping entry from the previous catalog`);
+        destinations.push(previous.get(dest.id));
+      }
+    }
+  }
+  const data = {
+    generatedAt: new Date().toISOString().slice(0, 10) + 'T00:00:00Z',
+    attribution: '© OpenStreetMap contributors, ODbL 1.0 (via Overpass API)',
+    destinations,
+  };
+  await mkdir(dirname(CATALOG_FILE), { recursive: true });
+  await writeFile(CATALOG_FILE, JSON.stringify(data, null, 1) + '\n');
+  console.log(
+    `wrote packages/fixtures/src/generated/catalog.json (${destinations.length} destinations)`,
+  );
+  if (failed.length) console.warn(`catalog: failed destinations: ${failed.join(', ')}`);
+  return { failed };
+}
+
+/** `--only=catalog,routes,naturalearth` (or GEODATA_ONLY) runs a subset of the steps. */
+const ONLY = new Set(
+  (
+    process.argv.find((a) => a.startsWith('--only='))?.slice('--only='.length) ??
+    process.env.GEODATA_ONLY ??
+    ''
+  )
+    .split(',')
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean),
+);
+const runStep = (name) => ONLY.size === 0 || ONLY.has(name);
+
 async function main() {
-  await naturalEarth();
+  if (runStep('naturalearth')) await naturalEarth();
+  if (runStep('routes')) await routes();
+  if (runStep('catalog')) await catalog();
+}
+
+async function routes() {
   const city = await jaipur();
   const inter = await intercity();
   const file = {

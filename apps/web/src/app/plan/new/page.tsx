@@ -60,6 +60,19 @@ function Intake() {
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState('');
   const days = interp.durationDays?.value ?? 2;
+  const coverage = useQuery({
+    queryKey: ['itinerary-coverage'],
+    queryFn: () =>
+      api<{ destinations: { id: string; name: string; places: number }[] }>(
+        '/api/v1/itineraries/coverage',
+      ),
+    staleTime: 3_600_000,
+  });
+  const covered = interp.destination
+    ? coverage.data?.destinations.find(
+        (d) => d.name.toLowerCase() === interp.destination!.value.toLowerCase(),
+      )
+    : undefined;
   const thisYear = new Date().getFullYear();
   const yearOptions = [String(thisYear), String(thisYear + 1)];
   const monthIndex = interp.month
@@ -363,6 +376,33 @@ function Intake() {
                   Compare destinations for the group <ArrowRight className="size-4" />
                 </Link>
               ) : null}
+              {covered && (
+                <div className="space-y-2 rounded-2xl border border-saffron/40 bg-saffron/10 p-3">
+                  <p className="text-sm font-semibold">
+                    Generate {interp.destination!.value} plans from real places
+                  </p>
+                  <p className="text-xs text-ink-300">
+                    Four checked alternatives ({days} days) built from {covered.places} places on
+                    OpenStreetMap.
+                  </p>
+                  {startDate ? (
+                    <Link
+                      href={`/plan/generate?${new URLSearchParams({
+                        dest: covered.id,
+                        start: startDate,
+                        days: String(days),
+                        interests: interp.interests.map((i) => i.value).join(','),
+                        back: `/plan/new?prompt=${encodeURIComponent(prompt)}`,
+                      }).toString()}`}
+                      className="tactile inline-flex h-10 items-center gap-1.5 rounded-pill bg-ember px-4 text-sm font-semibold text-ink-950"
+                    >
+                      <Sparkles className="size-4" /> Generate plans
+                    </Link>
+                  ) : (
+                    <p className="text-xs text-warn">Pick the first day below to generate plans.</p>
+                  )}
+                </div>
+              )}
               <form
                 className="space-y-2 rounded-2xl bg-white/5 p-3"
                 onSubmit={(e) => {

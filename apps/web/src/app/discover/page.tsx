@@ -194,6 +194,14 @@ function Discover() {
                         <p className="text-xs text-ink-400">{c.tags.join(' · ')}</p>
                       </div>
                       <EvidenceChip provenance={c.provenance} />
+                      {r.feasible && (
+                        <Link
+                          href={`/plan/generate?dest=${r.candidateId}&group=1&back=${encodeURIComponent(`/discover?${params.toString()}`)}`}
+                          className="tactile inline-flex h-9 items-center rounded-pill bg-ember px-4 text-sm font-semibold text-ink-950"
+                        >
+                          Plan {r.name}
+                        </Link>
+                      )}
                     </div>
                     {r.feasible ? (
                       <>

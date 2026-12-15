@@ -265,6 +265,58 @@ describe('optional intake model (F01)', () => {
     h.setAi(null);
   });
 });
+describe('itinerary generation (F01)', () => {
+  it('turns the group comparison into validated alternatives a member can save', async () => {
+    const res = await as(h, null).post('/api/v1/itineraries/generate', {
+      destinationId: 'rishikesh',
+      group: true,
+    });
+    expect(res.status).toBe(200);
+    const alts = res.body.alternatives as {
+      style: string;
+      metrics: { hardIssues: number; stops: number };
+      plan: {
+        travelers: unknown[];
+        events: { id: string; fixedStart?: string }[];
+        charges: { amount: unknown; provenance: { label: string } }[];
+      };
+    }[];
+    expect(alts.map((a) => a.style)).toEqual(['balanced', 'relaxed', 'packed', 'budget']);
+    expect(alts[0]!.plan.travelers).toHaveLength(5);
+    // Every friend's chosen journey is a fixed arrival and departure in the plan.
+    expect(alts[0]!.plan.events.filter((e) => e.id.startsWith('arrive-'))).toHaveLength(5);
+    expect(alts[0]!.plan.events.filter((e) => e.id.startsWith('depart-'))).toHaveLength(5);
+    // Only journey fares carry amounts, and they stay labelled estimates.
+    for (const ch of alts[0]!.plan.charges)
+      if (ch.amount !== null) expect(ch.provenance.label).toBe('estimated');
+    for (const a of alts) expect(a.metrics.hardIssues).toBe(0);
+
+    const u = as(h, await user(h, 'Planner'));
+    const saved = await u.post('/api/v1/trips', { source: 'document', document: alts[1]!.plan });
+    expect(saved.status).toBe(201);
+    const head = await u.get(`/api/v1/trips/${saved.body.tripId}/branches/${saved.body.branchId}`);
+    expect(head.body.document.events.length).toBe(alts[1]!.plan.events.length);
+  });
+
+  it('plans a solo trip from a date and explains unsupported places', async () => {
+    const solo = await as(h, null).post('/api/v1/itineraries/generate', {
+      destinationId: 'jaipur',
+      startDate: '2027-01-08',
+      days: 2,
+      interests: ['culture'],
+      styles: ['balanced', 'budget'],
+    });
+    expect(solo.status).toBe(200);
+    expect(solo.body.alternatives).toHaveLength(2);
+    expect(solo.body.alternatives[0].metrics.stops).toBeGreaterThan(3);
+    const missing = await as(h, null).post('/api/v1/itineraries/generate', {
+      destinationId: 'atlantis',
+      startDate: '2027-01-08',
+    });
+    expect(missing.status).toBe(404);
+    expect(missing.body.error.message).toMatch(/Covered: /);
+  });
+});
 describe('revisions, stale writes and idempotency (stage 8)', () => {
   it('commits, rejects stale writes with a recovery hint, replays idempotently and restores', async () => {
     const u = await user(h, 'Editor');
