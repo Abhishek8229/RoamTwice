@@ -34,7 +34,7 @@ export default function PublicPlanPage({ params }: { params: Promise<{ slug: str
     queryFn: () => api<PublicPlan>(`/api/v1/public/plans/${slug}`),
     retry: false,
   });
-  const [busy, setBusy] = useState(false);
+  const [forking, setForking] = useState(false);
   const [reporting, setReporting] = useState(false);
   const result = useMemo(
     () => (q.data ? evaluate(q.data.snapshot, { budgets: {} }) : null),
@@ -79,23 +79,10 @@ export default function PublicPlanPage({ params }: { params: Promise<{ slug: str
               <Button
                 variant="primary"
                 icon={<GitFork className="size-4" />}
-                busy={busy}
-                onClick={async () => {
+                aria-expanded={forking}
+                onClick={() => {
                   if (!session?.user) return requireSignIn();
-                  setBusy(true);
-                  try {
-                    const r = await api<{ tripId: string }>(`/api/v1/public/plans/${slug}/fork`, {
-                      method: 'POST',
-                    });
-                    toast(
-                      'Forked into a new private plan. Re-check dates, prices and your origin.',
-                      'ok',
-                    );
-                    router.push(`/trips/${r.tripId}`);
-                  } catch (e) {
-                    toast((e as Error).message, 'risk');
-                    setBusy(false);
-                  }
+                  setForking((v) => !v);
                 }}
               >
                 Use as my starting point
@@ -127,6 +114,15 @@ export default function PublicPlanPage({ params }: { params: Promise<{ slug: str
               </Button>
             </div>
           </div>
+          {forking && (
+            <ForkForm
+              slug={slug}
+              firstDate={q.data.snapshot.days[0]?.date ?? null}
+              currency={q.data.snapshot.currency}
+              onCancel={() => setForking(false)}
+              onDone={(tripId) => router.push(`/trips/${tripId}`)}
+            />
+          )}
           {reporting && <ReportForm slug={slug} onDone={() => setReporting(false)} />}
           <Card>
             <Itinerary
@@ -143,6 +139,117 @@ export default function PublicPlanPage({ params }: { params: Promise<{ slug: str
         </>
       )}
     </AppShell>
+  );
+}
+
+/**
+ * F11 fork: the copy becomes a new private plan on the forker's own dates, with their own origin
+ * and budget (saved privately). The engine then re-checks hours and connections on those dates.
+ */
+function ForkForm({
+  slug,
+  firstDate,
+  currency,
+  onCancel,
+  onDone,
+}: {
+  slug: string;
+  firstDate: string | null;
+  currency: string;
+  onCancel: () => void;
+  onDone: (tripId: string) => void;
+}) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [startDate, setStartDate] = useState(firstDate && firstDate >= today ? firstDate : '');
+  const [origin, setOrigin] = useState('');
+  const [budget, setBudget] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <Card className="mb-4">
+      <form
+        aria-label="Copy this plan"
+        className="space-y-3 text-sm"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          try {
+            const r = await api<{
+              tripId: string;
+              dates: { from: string | null; to: string | null };
+              issues: number;
+            }>(`/api/v1/public/plans/${slug}/fork`, {
+              method: 'POST',
+              json: startDate ? { startDate } : {},
+            });
+            const budgetMinor = budget
+              ? Math.round(Number(budget.replace(/[^\d.]/g, '')) * 100)
+              : 0;
+            if (origin.trim() || budgetMinor)
+              await api(`/api/v1/trips/${r.tripId}/me/private`, {
+                method: 'PUT',
+                json: {
+                  ...(origin.trim() ? { origin: origin.trim() } : {}),
+                  ...(budgetMinor ? { budgetMinor, currency } : {}),
+                },
+              });
+            toast(
+              `Copied as your private plan for ${r.dates.from ?? 'the same dates'}${r.dates.to && r.dates.to !== r.dates.from ? ` to ${r.dates.to}` : ''}. ${r.issues ? `${r.issues} check(s) need a look on these dates.` : 'No conflicts found on these dates.'} Prices are estimates until you re-check them.`,
+              r.issues ? 'info' : 'ok',
+            );
+            onDone(r.tripId);
+          } catch (err) {
+            toast((err as Error).message, 'risk');
+            setBusy(false);
+          }
+        }}
+      >
+        <p className="font-semibold">Make it yours</p>
+        <p className="text-xs text-ink-300">
+          You get a private copy with only the itinerary. Nobody from the original trip is added,
+          and their comments, bookings and budgets are not copied.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className="block">
+            <span className="text-xs text-ink-300">Your first day</span>
+            <input
+              type="date"
+              min={today}
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="mt-1 h-11 w-full rounded-2xl border border-white/10 bg-ink-800 px-3"
+            />
+          </label>
+          <label className="block">
+            <span className="text-xs text-ink-300">Where you start from (private)</span>
+            <input
+              value={origin}
+              maxLength={200}
+              onChange={(e) => setOrigin(e.target.value)}
+              placeholder="Pune"
+              className="mt-1 h-11 w-full rounded-2xl border border-white/10 bg-ink-800 px-3"
+            />
+          </label>
+          <label className="block">
+            <span className="text-xs text-ink-300">Most you can spend (private, optional)</span>
+            <input
+              inputMode="numeric"
+              value={budget}
+              onChange={(e) => setBudget(e.target.value)}
+              placeholder="₹ 12000"
+              className="mt-1 h-11 w-full rounded-2xl border border-white/10 bg-ink-800 px-3"
+            />
+          </label>
+        </div>
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" size="sm" busy={busy}>
+            Copy to my trips
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </Card>
   );
 }
 

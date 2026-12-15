@@ -115,6 +115,32 @@ export function GroupPanel({
 
   return (
     <div className="space-y-6 text-sm">
+      {info.trip.forkedFromPubId && (
+        <section
+          aria-label="Re-check this copy"
+          className="rounded-2xl border border-warn/40 bg-warn/10 p-3 text-xs"
+        >
+          <h3 className="font-display text-sm font-semibold">Copied from a public plan</h3>
+          <p className="mt-0.5 text-ink-300">Re-check these before you book anything:</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-ink-200">
+            <li>
+              Dates: {head.document.days[0]?.date} to {head.document.days.at(-1)?.date}. Opening
+              hours and closures are checked on these dates.
+            </li>
+            <li>
+              Prices: {head.document.charges.filter((c) => c.status === 'estimate').length} of{' '}
+              {head.document.charges.length} are estimates copied from someone else’s trip.
+            </li>
+            <li>
+              Checks:{' '}
+              {head.evaluation.issues.filter((i) => i.severity === 'hard').length
+                ? `${head.evaluation.issues.filter((i) => i.severity === 'hard').length} hard conflict(s) on your dates (see Checks).`
+                : 'no hard conflicts on your dates.'}
+            </li>
+            <li>Your origin and budget: add them below so your own legs and limits count.</li>
+          </ul>
+        </section>
+      )}
       <section aria-labelledby="members-h">
         <h3 id="members-h" className="mb-2 font-display text-base font-semibold">
           Travelers ({info.members.length})

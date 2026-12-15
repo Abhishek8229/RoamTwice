@@ -312,6 +312,20 @@ export const PublishSchema = z.object({
   interests: z.array(z.string().max(30)).max(8).default([]),
   expiresInDays: z.number().int().min(1).max(365).default(90),
 });
+/** Forking a public plan: optionally move it to your own dates (the first day becomes `startDate`). */
+export const ForkSchema = z
+  .object({
+    startDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .refine((d) => {
+        const t = Date.parse(`${d}T00:00:00Z`);
+        return !Number.isNaN(t) && new Date(t).toISOString().startsWith(d);
+      }, 'Not a real date')
+      .optional(),
+  })
+  .strict();
+
 export const ReportSchema = z.object({
   reason: z.enum(['spam', 'unsafe', 'privacy', 'copyright', 'other']),
   details: z.string().max(1000).optional(),
