@@ -1,6 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import type { Preferences } from '@roamtwice/contracts';
@@ -22,6 +23,7 @@ interface Me {
     suggestions: PrefSuggestion[];
   };
   activeSessions: number;
+  moderator?: boolean;
 }
 
 export default function SettingsPage() {
@@ -74,6 +76,14 @@ export default function SettingsPage() {
     <AppShell>
       <PageTitle kicker={user.email} title="Settings" />
       {me.error && <ErrorNote error={me.error} onRetry={() => me.refetch()} />}
+      {me.data?.moderator && (
+        <p className="mb-4 text-sm">
+          You are a community moderator.{' '}
+          <Link href="/moderation" className="font-semibold text-saffron underline">
+            Review reports
+          </Link>
+        </p>
+      )}
       <div className="grid gap-5 md:grid-cols-2">
         <Card>
           <h2 className="font-display text-lg font-semibold">Travel profile</h2>
@@ -261,9 +271,15 @@ export default function SettingsPage() {
               <Switch
                 id="lp"
                 label="Low-power graphics"
-                description="Turns off terrain and 3D buildings, lowers resolution"
+                description={
+                  local.autoDowngraded && local.lowPower
+                    ? 'Turned on automatically because playback was slow on this device'
+                    : 'Turns off terrain and 3D buildings, lowers resolution'
+                }
                 checked={local.lowPower}
-                onChange={(v) => local.set({ lowPower: v })}
+                onChange={(v) =>
+                  local.set({ lowPower: v, graphicsAuto: false, autoDowngraded: false })
+                }
               />
               <Switch
                 id="tr"

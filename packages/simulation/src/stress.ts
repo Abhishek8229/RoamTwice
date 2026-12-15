@@ -98,6 +98,8 @@ export interface RunOutcome {
   readonly causes: readonly string[];
   readonly fragileDays: readonly string[];
   readonly repaired: boolean;
+  /** Shock IDs that fired in this run (for sensitivity). */
+  readonly fired?: readonly string[];
 }
 
 export interface StressSummary {
@@ -134,6 +136,17 @@ export interface StressSummary {
   readonly fragileDay: { readonly dayId: string; readonly failures: number } | null;
   readonly exampleFailure: number | null;
   readonly shocksFired: Readonly<Record<string, number>>;
+  /**
+   * Sensitivity to each assumption: how often runs broke a hard constraint when the shock fired
+   * versus when it did not. Conditional counts from the same runs, not a causal estimate.
+   */
+  readonly sensitivity: readonly {
+    readonly shockId: string;
+    readonly fired: number;
+    readonly failedWhenFired: number;
+    readonly notFired: number;
+    readonly failedWhenNotFired: number;
+  }[];
   readonly assumptions: readonly string[];
 }
 
@@ -268,6 +281,27 @@ function judge(
   };
 }
 
+function sensitivity(cfg: Pick<StressConfig, 'shocks'>, outcomes: readonly RunOutcome[]) {
+  return cfg.shocks
+    .map((s) => {
+      const withIt = outcomes.filter((o) => o.fired?.includes(s.id));
+      const without = outcomes.filter((o) => !o.fired?.includes(s.id));
+      return {
+        shockId: s.id,
+        fired: withIt.length,
+        failedWhenFired: withIt.filter((o) => !o.allConstraints).length,
+        notFired: without.length,
+        failedWhenNotFired: without.filter((o) => !o.allConstraints).length,
+      };
+    })
+    .filter((x) => x.fired > 0)
+    .sort((a, b) => {
+      const lift = (x: typeof a) =>
+        x.failedWhenFired / x.fired - (x.notFired ? x.failedWhenNotFired / x.notFired : 0);
+      return lift(b) - lift(a) || a.shockId.localeCompare(b.shockId);
+    });
+}
+
 function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
@@ -309,7 +343,7 @@ export function runStress(
         repaired = true;
       }
     }
-    outcomes.push(judge(plan, base, r, i, perturbations, repaired));
+    outcomes.push({ ...judge(plan, base, r, i, perturbations, repaired), fired });
     if (opts.onProgress && (i + 1) % (opts.progressEvery ?? 50) === 0) {
       if (opts.onProgress(i + 1, runs) === false) {
         cancelled = true;
@@ -375,7 +409,7 @@ export async function runStressAsync(
         repaired = true;
       }
     }
-    outcomes.push(judge(plan, base, r, i, perturbations, repaired));
+    outcomes.push({ ...judge(plan, base, r, i, perturbations, repaired), fired });
   }
   await opts.onProgress?.(outcomes.length, runs);
   return {
@@ -445,6 +479,7 @@ export function summarise(
     fragileDay: fragile ? { dayId: fragile[0], failures: fragile[1] } : null,
     exampleFailure: firstFail ? firstFail.index : null,
     shocksFired,
+    sensitivity: sensitivity(cfg, outcomes),
     assumptions: cfg.shocks.map((s) => describeShock(s)),
   };
 }

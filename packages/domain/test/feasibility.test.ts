@@ -288,4 +288,95 @@ describe('feasibility rules (F06)', () => {
     const forA = redactIssues(r.issues, 'a');
     expect(forA[0]!.required).toBe(432100);
   });
+
+  it('evidence: a stop pointing at a missing route and an expired price are flagged', () => {
+    const missing = evaluate(
+      plan([e({ id: 'ride', kind: 'transit', mode: 'cab', routeId: 'gone' })]),
+      { budgets: {} },
+    );
+    const route = missing.issues.find((i) => i.ruleId === 'R-EVID-ROUTE-UNKNOWN');
+    expect(route).toMatchObject({ severity: 'evidence', eventIds: ['ride'] });
+    expect(missing.complete).toBe(false);
+
+    const quoted: Charge = {
+      id: 'tea',
+      title: 'Tea',
+      category: 'food',
+      amount: major(100),
+      basis: 'per_person',
+      beneficiaries: ['a', 'b'],
+      paidAt: 'event',
+      eventId: 'x',
+      status: 'quote',
+      provenance: {
+        label: 'provider_reported',
+        source: 'Cafe menu',
+        retrievedAt: '2027-02-01T00:00:00.000Z',
+        maxAgeHours: 24,
+      },
+    };
+    const doc = plan([e({ id: 'x' })], [quoted]);
+    // Without a wall-clock instant the engine never reports staleness (pure and reproducible).
+    const pure = evaluate(doc, { budgets: {} });
+    expect(pure.issues.some((i) => i.ruleId === 'R-EVID-STALE')).toBe(false);
+    const fresh = evaluate(doc, { budgets: {} }, { asOf: Date.parse('2027-02-01T12:00:00Z') });
+    expect(fresh.issues.some((i) => i.ruleId === 'R-EVID-STALE')).toBe(false);
+    const old = evaluate(doc, { budgets: {} }, { asOf: Date.parse('2027-02-03T00:00:00Z') });
+    const stale = old.issues.find((i) => i.ruleId === 'R-EVID-STALE');
+    expect(stale).toMatchObject({
+      severity: 'evidence',
+      eventIds: ['x'],
+      required: 1440,
+      available: 2880,
+    });
+    expect(stale!.message).toMatch(/price of “Tea” was retrieved 48 h ago from Cafe menu/);
+  });
+
+  it('meal breaks: more than six hours of stops without a meal is a soft issue', () => {
+    const long = [
+      e({ id: 's1', durationMin: 180 }),
+      e({ id: 's2', after: ['s1'], durationMin: 200 }),
+    ];
+    const r = evaluate(plan(long), { budgets: {} });
+    const meal = r.issues.filter((i) => i.ruleId === 'R-PREF-MEAL');
+    expect(meal).toHaveLength(2); // once per traveler
+    expect(meal[0]).toMatchObject({ severity: 'soft', required: 360, available: 380 });
+    expect(meal[0]!.message).toMatch(/6 h 20 min without a meal break/);
+    const withLunch = evaluate(
+      plan([
+        e({ id: 's1', durationMin: 180 }),
+        e({ id: 'lunch', kind: 'meal', after: ['s1'], durationMin: 45 }),
+        e({ id: 's2', after: ['lunch'], durationMin: 200 }),
+      ]),
+      { budgets: {} },
+    );
+    expect(withLunch.issues.some((i) => i.ruleId === 'R-PREF-MEAL')).toBe(false);
+  });
+
+  it('a daily rest preference flags days without enough free time and counts rest stops', () => {
+    const travelers = [
+      { id: 'a', name: 'A', originPlaceId: 'x', color: '#000', restMinPerDay: 60 },
+      { id: 'b', name: 'B', originPlaceId: 'x', color: '#000' },
+    ];
+    const busy = evaluate(
+      plan([e({ id: 's1' }), e({ id: 's2', after: ['s1'] })], [], { travelers }),
+      { budgets: {} },
+    );
+    const rest = busy.issues.filter((i) => i.ruleId === 'R-PREF-REST');
+    expect(rest).toHaveLength(1);
+    expect(rest[0]).toMatchObject({ travelerId: 'a', required: 60, available: 0 });
+    const calm = evaluate(
+      plan(
+        [
+          e({ id: 's1' }),
+          e({ id: 'nap', kind: 'rest', after: ['s1'], durationMin: 60 }),
+          e({ id: 's2', after: ['nap'] }),
+        ],
+        [],
+        { travelers },
+      ),
+      { budgets: {} },
+    );
+    expect(calm.issues.some((i) => i.ruleId === 'R-PREF-REST')).toBe(false);
+  });
 });

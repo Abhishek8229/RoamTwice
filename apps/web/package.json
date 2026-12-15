@@ -8,6 +8,7 @@
     "dev": "next dev --port 3000",
     "prebuild": "node scripts/copy-maplibre-worker.mjs",
     "build": "next build",
+    "postbuild": "node scripts/sw-manifest.mjs",
     "start": "next start --port 3000",
     "lint": "eslint src e2e",
     "typecheck": "tsc -p tsconfig.json --noEmit",

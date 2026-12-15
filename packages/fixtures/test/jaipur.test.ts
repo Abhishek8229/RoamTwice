@@ -5,6 +5,8 @@ import {
   formatClock,
   searchBySize,
   eligibleLevers,
+  solverProblem,
+  withSolverProposal,
   type Perturbation,
 } from '@roamtwice/domain';
 import {
@@ -227,5 +229,51 @@ describe('Jaipur: all 36 input states against the oracle', () => {
         a.key.localeCompare(b.key),
     )[0]!;
     expect([...bestBySize.leverIds].sort()).toEqual([...expected.ids].sort());
+  });
+});
+
+describe('external solver proposals are revalidated (F03, optional optimizer)', () => {
+  const req = { scenario: scenario(true, 90) };
+
+  it('describes levers as additive effects without names or ceilings', () => {
+    const p = solverProblem(plan, priv, req);
+    expect(p.need_min).toBe(75); // 90 min late minus 15 min of slack before the 17:45 buffer
+    expect(p.levers.map((l) => l.id)).toEqual([
+      'swap-stay',
+      'skip-cafe',
+      'shorten-bazaar',
+      'shorten-lunch',
+    ]);
+    const keys = [
+      ...Object.keys(p.over_minor),
+      ...p.levers.flatMap((l) => Object.keys(l.saves_minor)),
+    ];
+    expect(keys.every((k) => /^t\d+$/.test(k))).toBe(true);
+    expect(JSON.stringify(p)).not.toContain('guest-');
+    expect(Object.keys(p.over_minor)).toHaveLength(4); // ₹8,300 > ₹8,000 for the four who stay
+  });
+
+  it('adopts only feasible proposals the engine confirms, and never a worse one', () => {
+    const exact = findRepairs(plan, priv, req);
+    expect(exact.status).toBe('repaired');
+    const worse = withSolverProposal(plan, priv, req, exact, [
+      'swap-stay',
+      'shorten-bazaar',
+      'shorten-lunch',
+    ]);
+    expect(worse.adopted).toBe(false);
+    expect(withSolverProposal(plan, priv, req, exact, ['made-up']).reason).toMatch(/unknown/);
+    expect(withSolverProposal(plan, priv, req, exact, ['shorten-lunch']).reason).toMatch(
+      /engine rejected/,
+    );
+
+    // When the engine's own search runs out of time, a confirmed solver proposal fills the gap.
+    const timedOut = findRepairs(plan, priv, { ...req, maxExhaustiveLevers: 0, deadlineMs: -1 });
+    expect(timedOut.status).toBe('timed_out');
+    const r = withSolverProposal(plan, priv, req, timedOut, exact.best!.leverIds);
+    expect(r.adopted).toBe(true);
+    expect(r.outcome.status).toBe('repaired');
+    expect(r.outcome.solver).toBe('ortools-cp-sat');
+    expect(r.outcome.best!.result.feasible).toBe(true);
   });
 });

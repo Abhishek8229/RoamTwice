@@ -19,7 +19,7 @@ import {
   ChevronDown,
   Settings2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { EngineResult, Perturbation, PlanDocument } from '@roamtwice/domain';
 import { buildPlayback } from '@roamtwice/simulation';
 import { Badge, Button, Kbd, Switch } from '@/components/ui/primitives';
@@ -30,18 +30,29 @@ import { Itinerary } from './Itinerary';
 import { Timeline } from './Timeline';
 import { WhatIf, type RepairView } from './WhatIf';
 import { FlatMap } from '@/components/map/FlatMap';
+import { MapLoading } from '@/components/map/MapLoading';
 import type { TripMapHandle } from '@/components/map/TripMap';
 import { createClock, SPEEDS } from '@/lib/playback/clock';
 import { usePrefs, useReducedMotion } from '@/lib/prefs';
 
 const TripMap = dynamic(() => import('@/components/map/TripMap').then((m) => m.TripMap), {
   ssr: false,
-  loading: () => (
-    <div className="absolute inset-0 grid place-items-center bg-ink-950 text-sm text-ink-400">
-      Loading map…
-    </div>
-  ),
+  loading: () => <MapLoading variant="map" label="Loading map…" />,
 });
+
+// The panel is mounted once (side panel on desktop, sheet on phones) so its field ids stay unique.
+const DESKTOP = '(min-width: 48rem)';
+const subscribeDesktop = (cb: () => void) => {
+  const mq = window.matchMedia(DESKTOP);
+  mq.addEventListener('change', cb);
+  return () => mq.removeEventListener('change', cb);
+};
+const useDesktop = () =>
+  useSyncExternalStore(
+    subscribeDesktop,
+    () => window.matchMedia(DESKTOP).matches,
+    () => true,
+  );
 
 export interface SimulatorProps {
   plan: PlanDocument;
@@ -68,10 +79,20 @@ export interface SimulatorProps {
   extraTabs?: { id: string; label: string; content: React.ReactNode }[];
   itineraryActions?: Parameters<typeof Itinerary>[0]['actions'];
   announce?: string;
+  /** Live presence: other members' timeline/map cursors. */
+  peers?: readonly {
+    id: string;
+    name: string;
+    color: string;
+    t?: number;
+    selection?: string | null;
+  }[];
+  /** Called (throttled) when this member's playhead moves, and when their selection changes. */
+  onCursor?: (timeMs: number) => void;
+  onSelectionChange?: (eventId: string | null) => void;
 }
 
 export function Simulator(p: SimulatorProps) {
-  const clockStore = useMemo(() => createClock(), []);
   const mapRef = useRef<TripMapHandle>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [follow, setFollow] = useState<string | null>(null);
@@ -86,12 +107,23 @@ export function Simulator(p: SimulatorProps) {
   );
   const prefs = usePrefs();
   const reduced = useReducedMotion();
-  const playing = clockStore((s) => s.playing);
+  const desktop = useDesktop();
 
   // Preview shows the candidate; otherwise the current sandbox state.
   const previewResult = previewing ? p.repair?.[previewing]?.result : null;
   const shown = previewResult ?? p.current;
   const index = useMemo(() => buildPlayback(p.plan, shown), [p.plan, shown]);
+  // Opens on the last day (the one with the deadline). Seeded here rather than in an effect so the
+  // server-rendered HUD and timeline already show that moment.
+  const [clockStore] = useState(() =>
+    createClock({
+      start: index.start,
+      end: index.end,
+      t: p.current.dayStarts[p.plan.days[p.plan.days.length - 1]!.id] ?? index.start,
+      speed: SPEEDS.find((x) => x.id === speedId)!.value(index.end - index.start),
+    }),
+  );
+  const playing = clockStore((s) => s.playing);
   const riskEventIds = useMemo(
     () => [
       ...new Set(shown.issues.filter((i) => i.severity === 'hard').flatMap((i) => i.eventIds)),
@@ -100,15 +132,7 @@ export function Simulator(p: SimulatorProps) {
   );
 
   useEffect(() => {
-    const s = clockStore.getState();
-    const first = s.start === 0;
-    clockStore
-      .getState()
-      .setRange(
-        index.start,
-        index.end,
-        first ? (p.current.dayStarts[p.plan.days[p.plan.days.length - 1]!.id] ?? index.start) : s.t,
-      );
+    clockStore.getState().setRange(index.start, index.end, clockStore.getState().t);
     const sp = SPEEDS.find((x) => x.id === speedId)!;
     clockStore.getState().setSpeed(sp.value(index.end - index.start));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -137,6 +161,42 @@ export function Simulator(p: SimulatorProps) {
   }, [clockStore]);
 
   useEffect(() => setPreviewing(null), [p.scenario, p.locks]);
+
+  // Share this member's playhead with the room: at most every 1.5 s, and only after it moves 1 min.
+  const onCursor = useRef(p.onCursor);
+  onCursor.current = p.onCursor;
+  useEffect(() => {
+    let last = -Infinity;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      timer = null;
+      const t = clockStore.getState().t;
+      if (Math.abs(t - last) < 60e3) return;
+      last = t;
+      onCursor.current?.(t);
+    };
+    const unsub = clockStore.subscribe(() => {
+      if (!timer) timer = setTimeout(flush, 1500);
+    });
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
+  }, [clockStore]);
+  const onSelectionChange = useRef(p.onSelectionChange);
+  onSelectionChange.current = p.onSelectionChange;
+  useEffect(() => onSelectionChange.current?.(selected), [selected]);
+  const peerPins = useMemo(
+    () =>
+      (p.peers ?? []).flatMap((x) => {
+        const ev = p.plan.events.find((e) => e.id === x.selection);
+        const place = p.plan.places.find((pl) => pl.id === (ev?.placeId ?? ev?.toPlaceId));
+        return place && !place.private
+          ? [{ id: x.id, name: x.name, color: x.color, lngLat: place.lngLat }]
+          : [];
+      }),
+    [p.peers, p.plan],
+  );
 
   const select = useCallback(
     (eventId: string) => {
@@ -186,6 +246,25 @@ export function Simulator(p: SimulatorProps) {
     s.seek(target ?? (dir > 0 ? s.end : s.start));
   };
 
+  // Keep the map's bottom controls (zoom, attribution, scale on phones) above the playback dock
+  // instead of underneath it; map.css reads the variable.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const root = rootRef.current;
+    const dock = dockRef.current;
+    if (!root || !dock) return;
+    const place = () =>
+      root.style.setProperty(
+        '--map-controls-bottom',
+        `${dock.offsetHeight + parseFloat(getComputedStyle(dock).bottom || '0')}px`,
+      );
+    place();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(place);
+    ro.observe(dock);
+    return () => ro.disconnect();
+  }, []);
   const hardCount = shown.issues.filter((i) => i.severity === 'hard').length;
   const evidenceCount = shown.issues.filter((i) => i.severity === 'evidence').length;
 
@@ -267,7 +346,7 @@ export function Simulator(p: SimulatorProps) {
   );
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden bg-ink-950">
+    <div ref={rootRef} className="relative h-dvh w-full overflow-hidden bg-ink-950">
       <main id="main" className="absolute inset-0">
         {fallback ? (
           <FlatMap
@@ -281,6 +360,7 @@ export function Simulator(p: SimulatorProps) {
           <TripMap
             ref={mapRef}
             plan={p.plan}
+            peerPins={peerPins}
             index={index}
             clock={clockStore}
             selectedEventId={selected}
@@ -310,15 +390,17 @@ export function Simulator(p: SimulatorProps) {
       </div>
 
       {/* Desktop side panel */}
-      <aside
-        className="absolute bottom-[12.5rem] left-3 top-3 z-20 hidden w-[25rem] flex-col gap-2 md:flex"
-        aria-label="Trip controls"
-      >
-        <div className="shrink-0">{p.header}</div>
-        <div className="glass min-h-0 flex-1 rounded-card pt-3 shadow-float">{panel}</div>
-      </aside>
+      {desktop && (
+        <aside
+          className="absolute bottom-[12.5rem] left-3 top-3 z-20 hidden w-[25rem] flex-col gap-2 md:flex"
+          aria-label="Trip controls"
+        >
+          <div className="shrink-0">{p.header}</div>
+          <div className="glass min-h-0 flex-1 rounded-card pt-3 shadow-float">{panel}</div>
+        </aside>
+      )}
       {/* Mobile: panels open as a sheet over the map; the dock stays compact */}
-      {sheet !== 'peek' && (
+      {!desktop && sheet !== 'peek' && (
         <aside
           className="fixed inset-x-0 bottom-0 top-[18dvh] z-40 border-t border-white/10 bg-ink-900 flex flex-col rounded-t-[1.75rem] pt-2 shadow-float md:hidden"
           aria-label="Trip controls"
@@ -337,6 +419,7 @@ export function Simulator(p: SimulatorProps) {
       )}
       {/* Playback dock */}
       <section
+        ref={dockRef}
         className="glass absolute inset-x-3 bottom-3 z-30 rounded-card px-3 pb-3 pt-2 shadow-float md:left-[26.5rem]"
         aria-label="Playback"
       >
@@ -554,6 +637,7 @@ export function Simulator(p: SimulatorProps) {
             riskEventIds={riskEventIds}
             onSelect={select}
             focusDayId={dayFocus}
+            peers={p.peers}
           />
         </div>
       </section>

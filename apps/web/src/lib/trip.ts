@@ -13,6 +13,7 @@ export interface TripInfo {
     currency: string;
     zone: string;
     decisionRule: string;
+    finalApproverMemberId: string | null;
     finalBranchId: string | null;
     finalRevisionId: string | null;
     lastBranchId: string | null;
@@ -89,6 +90,8 @@ export interface PresenceEntry {
   travelerId?: string;
   viewing?: string;
   selection?: string | null;
+  /** Where on the trip timeline this member is looking (epoch ms), from 'cursor' messages. */
+  timeMs?: number;
   at: number;
 }
 
@@ -167,6 +170,19 @@ export function useTripSocket(tripId: string, opts: { onRevoked?: () => void } =
           case 'access.revoked':
             revoked.current?.();
             break;
+          case 'cursor': {
+            const p = e.payload as { clientId?: string; timeMs?: number };
+            if (!p.clientId) break;
+            setPresence((cur) =>
+              cur[p.clientId!]
+                ? {
+                    ...cur,
+                    [p.clientId!]: { ...cur[p.clientId!]!, timeMs: p.timeMs, at: Date.now() },
+                  }
+                : cur,
+            );
+            break;
+          }
           case 'presence': {
             const p = e.payload as unknown as PresenceEntry & { left?: boolean; kind?: string };
             if (p.kind === 'responded') {
@@ -216,5 +232,9 @@ export function useTripSocket(tripId: string, opts: { onRevoked?: () => void } =
     if (ws.current?.readyState === 1)
       ws.current.send(JSON.stringify({ type: 'presence', tripId, ...p }));
   };
-  return { presence: Object.values(presence), status, sendPresence };
+  const sendCursor = (timeMs: number) => {
+    if (ws.current?.readyState === 1)
+      ws.current.send(JSON.stringify({ type: 'cursor', tripId, timeMs: Math.round(timeMs) }));
+  };
+  return { presence: Object.values(presence), status, sendPresence, sendCursor };
 }

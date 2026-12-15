@@ -55,6 +55,8 @@ export interface RepairOutcome {
   readonly eligibleLevers: readonly Lever[];
   readonly excludedByLock: readonly Lever[];
   readonly exhaustive: boolean;
+  /** Set when the best candidate came from the optional external solver (after revalidation). */
+  readonly solver?: 'ortools-cp-sat';
 }
 
 export interface RepairRequest {
@@ -418,5 +420,111 @@ export function explainCandidate(disrupted: EngineResult, c: RepairCandidate): R
     perTravelerDeltaMinor,
     arrivalShiftMin,
     remainingIssues: c.result.issues,
+  };
+}
+
+// ───────── Optional external solver (OR-Tools CP-SAT service)
+
+/** One lever's measured, additive effect against the disrupted plan. Traveler keys are opaque. */
+export interface SolverLever {
+  readonly id: string;
+  readonly gain_min: number;
+  readonly saves_minor: Readonly<Record<string, number>>;
+  readonly lost_min: number;
+  readonly added_cost_minor: number;
+  readonly group?: string;
+}
+
+export interface SolverProblem {
+  readonly levers: readonly SolverLever[];
+  readonly need_min: number;
+  readonly over_minor: Readonly<Record<string, number>>;
+  readonly max_seconds?: number;
+}
+
+/**
+ * Measure each eligible lever on its own and express the repair as a small 0/1 program for the
+ * optimizer service: minutes needed before the binding connection, per-traveler amounts over their
+ * ceiling, and each lever's gain, savings, lost experience and added spend. Traveler IDs are
+ * replaced by positional keys (t0, t1, ...) so no identifiers or ceilings leave the API; only the
+ * over-ceiling deltas do. The result is a proposal: callers must revalidate it with the engine.
+ */
+export function solverProblem(
+  plan: PlanDocument,
+  priv: PrivateInputs,
+  req: RepairRequest,
+): SolverProblem {
+  const locks = req.locks ?? [];
+  const opts: EvaluateOptions = { scenario: req.scenario, locks };
+  const disrupted = evaluate(plan, priv, opts);
+  const { eligible } = eligibleLevers(plan, req.scenario, locks);
+  const key = new Map(disrupted.participants.map((id, i) => [id, `t${i}`]));
+  const need = Math.max(0, timeLateness(disrupted)?.minutes ?? 0);
+  const over: Record<string, number> = {};
+  for (const id of disrupted.participants) {
+    const ceiling = priv.budgets[id]?.amountMinor;
+    const cost = disrupted.travelers[id]?.costMinor ?? 0;
+    if (ceiling !== undefined && cost > ceiling) over[key.get(id)!] = cost - ceiling;
+  }
+  const levers = eligible.map((l): SolverLever => {
+    const single = evaluate(plan, priv, { ...opts, choices: [l.id] });
+    const remaining = Math.max(0, timeLateness(single)?.minutes ?? 0);
+    const saves: Record<string, number> = {};
+    for (const id of disrupted.participants) {
+      const d = (disrupted.travelers[id]?.costMinor ?? 0) - (single.travelers[id]?.costMinor ?? 0);
+      if (d !== 0) saves[key.get(id)!] = d;
+    }
+    return {
+      id: l.id,
+      gain_min: need - remaining,
+      saves_minor: saves,
+      lost_min: lostMinutes(plan, disrupted, [l]),
+      added_cost_minor: remainingCost(single) - remainingCost(disrupted),
+      group: l.kind === 'charge.swap' ? `charge:${l.chargeId}` : `event:${l.eventId}`,
+    };
+  });
+  return { levers, need_min: need, over_minor: over };
+}
+
+/**
+ * Adopt a solver proposal only if the deterministic engine confirms it is feasible and it beats
+ * (or fills the gap left by) the engine's own search. Unknown or locked lever IDs are rejected.
+ */
+export function withSolverProposal(
+  plan: PlanDocument,
+  priv: PrivateInputs,
+  req: RepairRequest,
+  outcome: RepairOutcome,
+  leverIds: readonly string[],
+): { outcome: RepairOutcome; adopted: boolean; reason: string } {
+  const byId = new Map(outcome.eligibleLevers.map((l) => [l.id, l]));
+  if (!leverIds.length || leverIds.some((id) => !byId.has(id)))
+    return { outcome, adopted: false, reason: 'proposal used unknown or locked levers' };
+  const levers = leverIds.map((id) => byId.get(id)!);
+  if (conflicts(levers))
+    return { outcome, adopted: false, reason: 'proposal combined conflicting levers' };
+  const opts: EvaluateOptions = { scenario: req.scenario, locks: req.locks };
+  const c = makeCandidate(plan, priv, outcome.disrupted, levers, outcome.eligibleLevers, opts);
+  if (!c.result.feasible)
+    return { outcome, adopted: false, reason: 'engine rejected the proposal' };
+  if (outcome.best && compareCandidates(c, outcome.best) >= 0)
+    return {
+      outcome,
+      adopted: false,
+      reason: 'engine search already found an equal or better repair',
+    };
+  return {
+    outcome: {
+      ...outcome,
+      status: 'repaired',
+      best: c,
+      alternative: outcome.best ?? outcome.alternative,
+      closest: undefined,
+      relaxations: [],
+      evaluated: outcome.evaluated + 1,
+      solver: 'ortools-cp-sat',
+    },
+    adopted: true,
+    reason: 'feasible and better',
   };
 }

@@ -1,4 +1,14 @@
 import type { NextConfig } from 'next';
+import { resolve } from 'node:path';
+
+// The monorepo keeps one .env at the root; Next.js only reads apps/web/.env*. Load the root file
+// without overriding variables already set (CI, Docker and the shell win).
+try {
+  // Next runs with the app directory (apps/web) as the working directory.
+  process.loadEnvFile(resolve(process.cwd(), '../../.env'));
+} catch {
+  // No root .env (production images, CI without one): rely on the environment.
+}
 
 const api = process.env.API_INTERNAL_URL ?? 'http://localhost:4000';
 

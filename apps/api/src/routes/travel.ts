@@ -6,7 +6,7 @@ import {
   type LearnablePrefs,
   type PlanDocument,
 } from '@roamtwice/domain';
-import { requireUser, type AppDeps } from '../context';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { syncCommands } from '../lib/metrics';
@@ -15,6 +15,7 @@ import { emit } from '../services/outbox';
 import { loadPrivateInputs, sanitizeDocFor } from '../services/privacy';
 import { headOf, summarize } from '../services/revisions';
 import { recordExpense, travelerIdsOf } from './money';
+import { tripWeather } from '../services/weather';
 
 /** Travel Mode (F10): offline pack, idempotent command replay, location grants, checklist. */
 export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void) {
@@ -27,6 +28,23 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
       trip.finalBranchId ??
       trip.lastOpenedBranch ??
       (await db.branch.findFirstOrThrow({ where: { tripId, kind: 'main' } })).id
+    );
+  }
+
+  /** Weather at the centre of the trip's public places (never a private home). */
+  async function weatherFor(doc: PlanDocument) {
+    const pts = doc.places.filter((p) => !p.private && p.kind !== 'home' && p.kind !== 'city');
+    const use = pts.length ? pts : doc.places.filter((p) => !p.private);
+    if (!use.length) return { mode: deps.env.WEATHER_MODE, days: [] };
+    const at: [number, number] = [
+      use.reduce((a, p) => a + p.lngLat[0], 0) / use.length,
+      use.reduce((a, p) => a + p.lngLat[1], 0) / use.length,
+    ];
+    return tripWeather(
+      deps.env,
+      deps.redis,
+      at,
+      doc.days.map((d) => d.date),
     );
   }
 
@@ -47,6 +65,7 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
       }),
       db.trip.findUniqueOrThrow({ where: { id: tripId } }),
     ]);
+    const weather = await weatherFor(doc).catch(() => null);
     return {
       packVersion: 1,
       generatedAt: new Date().toISOString(),
@@ -61,6 +80,7 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
       document: sanitizeDocFor(doc, m.travelerId),
       evaluation: evaluateFor(doc, priv, m.travelerId),
       actuals: actuals.map((a) => ({
+        id: a.id,
         clientId: a.clientId,
         travelerId: a.travelerId,
         type: a.type,
@@ -78,6 +98,8 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
       })),
       // Authorised contact detail: member display names only (no emails or phone numbers).
       contacts: members.map((x) => ({ travelerId: x.travelerId, name: x.user.name })),
+      // Last known forecast, with its retrieval time, so it can be shown honestly offline.
+      weather,
       purgeAfter: new Date(Date.now() + 30 * 864e5).toISOString(),
     };
   });
@@ -88,7 +110,7 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
    */
   app.post(
     `${T}/sync`,
-    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 60, '1 minute') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };
@@ -327,6 +349,16 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
     return { personalization: true, suggestions: proposed };
   });
 
+  /** Daily weather near the trip's places (fixture, live Open-Meteo, or disabled). */
+  app.get(`${T}/weather`, async (req) => {
+    const user = await requireUser(deps, req);
+    const { tripId } = req.params as { tripId: string };
+    await requireMember(db, tripId, user.id);
+    const branchId = await activeBranch(tripId);
+    const { doc } = await headOf(db, tripId, branchId);
+    return weatherFor(doc);
+  });
+
   app.post(`${T}/location-grants`, async (req, reply) => {
     const user = await requireUser(deps, req);
     const { tripId } = req.params as { tripId: string };
@@ -365,7 +397,7 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
 
   app.post(
     `${T}/location`,
-    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 120, '1 minute') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { errors, StressRequestSchema } from '@roamtwice/contracts';
 import type { Prisma } from '@roamtwice/db';
 import { hashOf } from '@roamtwice/domain';
-import { requireUser, type AppDeps } from '../context';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { headOf } from '../services/revisions';
@@ -13,7 +13,7 @@ export function jobRoutes(app: FastifyInstance, deps: AppDeps, _kick: () => void
 
   app.post(
     '/api/v1/trips/:tripId/branches/:branchId/stress',
-    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 10, '1 minute') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId, branchId } = req.params as { tripId: string; branchId: string };
@@ -95,7 +95,7 @@ export function jobRoutes(app: FastifyInstance, deps: AppDeps, _kick: () => void
   // Ops round-trip used by the Stage 1 health journey and the worker smoke test.
   app.post(
     '/api/v1/ops/echo',
-    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 30, '1 minute') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const job = await deps.queues.ops.add(

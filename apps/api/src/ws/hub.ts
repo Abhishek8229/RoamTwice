@@ -11,6 +11,8 @@ interface Client {
   readonly userId: string;
   readonly name: string;
   readonly socket: WebSocket;
+  /** Auth session behind this socket; revoked or expired sessions close it. */
+  readonly sessionId?: string;
   readonly trips: Map<string, { travelerId: string; role: string }>;
   lastPointer: number;
   msgWindowStart: number;
@@ -201,12 +203,18 @@ export function createHub(
   }
 
   return {
-    attach(socket: WebSocket, user: { id: string; name: string }, early: readonly string[] = []) {
+    attach(
+      socket: WebSocket,
+      user: { id: string; name: string },
+      early: readonly string[] = [],
+      session?: { id: string; expiresAt: Date },
+    ) {
       const c: Client = {
         id: randomUUID(),
         userId: user.id,
         name: user.name,
         socket,
+        sessionId: session?.id,
         trips: new Map(),
         lastPointer: 0,
         msgWindowStart: Date.now(),
@@ -214,6 +222,15 @@ export function createHub(
       };
       clients.set(c.id, c);
       wsConnections.inc();
+      // An open socket must not outlive its session.
+      const ttl = session ? session.expiresAt.getTime() - Date.now() : null;
+      const expiry =
+        ttl !== null
+          ? setTimeout(
+              () => c.socket.close(4001, 'session ended'),
+              Math.max(0, Math.min(ttl, 2 ** 31 - 1)),
+            )
+          : null;
       send(c, envelope('hello', { clientId: c.id, protocol: 'roamtwice.v1' }));
       // Process buffered messages in order, then live ones, one at a time.
       let chain = Promise.resolve();
@@ -225,6 +242,7 @@ export function createHub(
       for (const raw of early) enqueue(raw);
       socket.on('message', (data) => enqueue(String(data)));
       socket.on('close', () => {
+        if (expiry) clearTimeout(expiry);
         for (const t of [...c.trips.keys()]) leave(c, t);
         clients.delete(c.id);
         wsConnections.dec();
@@ -247,6 +265,23 @@ export function createHub(
         if (c.userId === userId) c.socket.close(4001, 'session ended');
     },
     async recheckAll() {
+      // Sessions revoked elsewhere (another device, an admin, password reset) close their sockets.
+      const tracked = [...clients.values()].filter((c) => c.sessionId);
+      if (tracked.length) {
+        const alive = new Set(
+          (
+            await db.session.findMany({
+              where: {
+                id: { in: tracked.map((c) => c.sessionId!) },
+                expiresAt: { gt: new Date() },
+              },
+              select: { id: true },
+            })
+          ).map((s) => s.id),
+        );
+        for (const c of tracked)
+          if (!alive.has(c.sessionId!)) c.socket.close(4001, 'session ended');
+      }
       for (const c of clients.values()) for (const t of [...c.trips.keys()]) await recheck(c, t);
     },
     closeAll() {

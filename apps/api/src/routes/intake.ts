@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { interpretPrompt, mergeModelInterpretation } from '@roamtwice/domain';
-import { requireUser, type AppDeps } from '../context';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { parse } from '../lib/http';
 import { proposeWithModel } from '../services/ai';
 
@@ -22,7 +22,7 @@ export function intakeRoutes(app: FastifyInstance, deps: AppDeps) {
 
   app.post(
     '/api/v1/intake/interpret',
-    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 20, '1 minute') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const { prompt } = parse(InterpretSchema, req.body);

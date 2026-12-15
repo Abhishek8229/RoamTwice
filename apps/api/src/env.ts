@@ -12,6 +12,12 @@ const bool = z
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   API_PORT: z.coerce.number().int().default(4000),
+  /**
+   * Number of proxies in front of the API whose X-Forwarded-For entries are trusted (1 behind the
+   * load balancer or the local Next.js proxy, 2 with CloudFront in front). Never "trust all":
+   * the left-most entry is written by the client and would let it pick its own rate-limit key.
+   */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
   NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1).default('redis://localhost:26379'),

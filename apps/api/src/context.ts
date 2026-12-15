@@ -11,6 +11,7 @@ import type { Mailer } from './lib/mail';
 import type { Hub } from './ws/hub';
 import type { Storage } from './lib/storage';
 import type { AiModel } from './services/ai';
+import type { Optimizer } from './services/optimizer';
 
 export interface Queues {
   readonly simulation: Queue;
@@ -31,6 +32,8 @@ export interface AppDeps {
   readonly log: FastifyBaseLogger;
   /** Optional intake model (F01); null when no provider is configured. */
   readonly ai?: AiModel | null;
+  /** Optional OR-Tools service (F03); null when OPTIMIZER_URL is unset. */
+  readonly optimizer?: Optimizer | null;
 }
 
 export interface SessionUser {
@@ -73,3 +76,19 @@ export function idempotencyKey(req: FastifyRequest): string | undefined {
 }
 
 export type Reply = FastifyReply;
+
+/**
+ * Route rate limit keyed on the signed-in account, falling back to the client address. Proxy
+ * headers or rotating addresses cannot multiply an account's allowance, and a forged cookie
+ * resolves to no user, so it falls back to the (proxy-verified) address.
+ */
+export function accountLimit(deps: AppDeps, max: number, timeWindow: string) {
+  return {
+    max,
+    timeWindow,
+    keyGenerator: async (req: FastifyRequest) => {
+      const u = await currentUser(deps, req).catch(() => null);
+      return u ? `u:${u.id}` : `ip:${req.ip}`;
+    },
+  };
+}

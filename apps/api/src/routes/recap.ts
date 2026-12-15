@@ -3,18 +3,39 @@ import { z } from 'zod';
 import { errors } from '@roamtwice/contracts';
 import type { Prisma } from '@roamtwice/db';
 import { balances, evaluate, type ExpenseEntry, type PlanDocument } from '@roamtwice/domain';
-import { buildRecap, type Slide, type Story } from '@roamtwice/story';
-import { requireUser, type AppDeps } from '../context';
+import {
+  applyStoryEdits,
+  buildRecap,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  withoutLegacyRoute,
+  type Story,
+} from '@roamtwice/story';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
-import { loadPrivateInputs } from '../services/privacy';
+import { loadPrivateInputs, privateInputsFor } from '../services/privacy';
 import { headOf } from '../services/revisions';
+
+const CropSchema = z.object({
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  zoom: z.number().min(MIN_ZOOM).max(MAX_ZOOM),
+});
 
 const EditSchema = z.object({
   order: z.array(z.string().max(80)).max(60),
   slides: z
-    .array(z.object({ id: z.string().max(80), include: z.boolean(), caption: z.string().max(200) }))
+    .array(
+      z.object({
+        id: z.string().max(80),
+        include: z.boolean(),
+        caption: z.string().max(200),
+        crop: CropSchema.nullable().optional(),
+      }),
+    )
     .max(60),
+  presentation: z.object({ reducedMotion: z.boolean() }).optional(),
 });
 
 /** Private recap per traveler (F11). Only the owner sees, edits or renders their recap. */
@@ -30,7 +51,7 @@ export function recapRoutes(app: FastifyInstance, deps: AppDeps) {
       trip.lastOpenedBranch ??
       (await db.branch.findFirstOrThrow({ where: { tripId, kind: 'main' } })).id;
     const { doc } = await headOf(db, tripId, branchId);
-    const priv = await loadPrivateInputs(db, deps.cipher, tripId);
+    const priv = privateInputsFor(await loadPrivateInputs(db, deps.cipher, tripId), m.travelerId);
     const result = evaluate(doc as PlanDocument, priv);
     const actuals = await db.actualEvent.findMany({
       where: { tripId },
@@ -81,7 +102,8 @@ export function recapRoutes(app: FastifyInstance, deps: AppDeps) {
     updatedAt: Date;
   }) => ({
     id: r.id,
-    story: r.story,
+    // Never hand back route legs saved before the private-place filter existed.
+    story: withoutLegacyRoute(r.story as unknown as Story),
     renderState:
       r.renderState === 'ready' && r.expiresAt && r.expiresAt < new Date()
         ? 'expired'
@@ -106,8 +128,23 @@ export function recapRoutes(app: FastifyInstance, deps: AppDeps) {
   app.post(T, async (req) => {
     const user = await requireUser(deps, req);
     const { tripId } = req.params as { tripId: string };
-    const story = await generate(tripId, user.id);
+    const fresh = await generate(tripId, user.id);
     const existing = await db.recap.findFirst({ where: { tripId, ownerId: user.id } });
+    // Regenerating refreshes content from the trip but keeps the owner's photo crops and
+    // reduced-motion choice (photo scenes keep their IDs across regenerations).
+    const prev = existing ? (existing.story as unknown as Story) : null;
+    const story: Story = prev
+      ? applyStoryEdits(fresh, {
+          order: fresh.slides.map((s) => s.id),
+          slides: fresh.slides.map((s) => ({
+            id: s.id,
+            include: s.include,
+            caption: s.caption,
+            crop: prev.slides.find((p) => p.id === s.id)?.crop,
+          })),
+          presentation: prev.presentation,
+        })
+      : fresh;
     const r = existing
       ? await db.recap.update({
           where: { id: existing.id },
@@ -131,22 +168,13 @@ export function recapRoutes(app: FastifyInstance, deps: AppDeps) {
     const body = parse(EditSchema, req.body);
     const r = await db.recap.findFirst({ where: { tripId, ownerId: user.id } });
     if (!r) throw errors.notFound('Create the recap first');
-    const story = r.story as unknown as Story;
-    const byId = new Map(story.slides.map((s) => [s.id, s]));
-    // Only reorder, include/exclude and captions are editable; content comes from the trip.
-    const order = [
-      ...body.order.filter((id) => byId.has(id)),
-      ...story.slides.map((s) => s.id).filter((id) => !body.order.includes(id)),
-    ];
-    const slides: Slide[] = order.map((id) => {
-      const s = byId.get(id)!;
-      const e = body.slides.find((x) => x.id === id);
-      return e ? { ...s, include: e.include, caption: e.caption } : s;
-    });
+    // Only order, include/exclude, captions, photo crops and reduced motion are editable;
+    // content comes from the trip. Crops are ignored on scenes without a photo.
+    const story = applyStoryEdits(r.story as unknown as Story, body);
     const updated = await db.recap.update({
       where: { id: r.id },
       data: {
-        story: { ...story, slides } as unknown as Prisma.InputJsonValue,
+        story: story as unknown as Prisma.InputJsonValue,
         renderState: r.renderState === 'rendering' ? r.renderState : 'none',
       },
     });
@@ -155,7 +183,7 @@ export function recapRoutes(app: FastifyInstance, deps: AppDeps) {
 
   app.post(
     `${T}/render`,
-    { config: { rateLimit: { max: 6, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 6, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };

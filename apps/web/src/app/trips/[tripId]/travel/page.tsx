@@ -6,7 +6,9 @@ import { useRouter } from 'next/navigation';
 import clsx from 'clsx';
 import {
   ArrowLeft,
+  Bell,
   CalendarPlus,
+  CloudSun,
   Check,
   CloudOff,
   MapPin,
@@ -20,10 +22,11 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { ScheduledEvent } from '@roamtwice/domain';
+import { scenarioFromActuals, type ScheduledEvent } from '@roamtwice/domain';
 import { Badge, Button, Card, Slider, Spinner } from '@/components/ui/primitives';
 import { toast } from '@/components/ui/Toast';
 import { PreferenceSuggestions, type PrefSuggestion } from '@/components/PreferenceSuggestions';
+import { MyRecords } from '@/components/travel/MyRecords';
 import { api, ApiError, newId } from '@/lib/api';
 import { useSession } from '@/lib/auth-client';
 import { clock, dateLabel, dur, inr, relativeMinutes } from '@/lib/format';
@@ -31,9 +34,12 @@ import {
   dismiss,
   enqueue,
   loadPack,
+  offlineUser,
+  rememberOfflineUser,
   purgeTrip,
   queued,
   savePack,
+  warmOfflineAssets,
   syncTrip,
   type OfflinePack,
   type QueuedCommand,
@@ -47,7 +53,15 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
   const { tripId } = use(params);
   const { data: session, isPending } = useSession();
   const router = useRouter();
-  const userId = session?.user.id;
+  // Offline, the session cannot be checked: fall back to the account whose pack is on this device.
+  const [deviceUser, setDeviceUser] = useState<string | null>(null);
+  useEffect(() => {
+    if (session?.user.id) rememberOfflineUser(session.user.id);
+    else if (!isPending) setDeviceUser(offlineUser());
+  }, [session?.user.id, isPending]);
+  const userId =
+    session?.user.id ??
+    (deviceUser && typeof navigator !== 'undefined' && !navigator.onLine ? deviceUser : undefined);
   const [pack, setPack] = useState<OfflinePack | null>(null);
   const [online, setOnline] = useState(true);
   const [queue, setQueue] = useState<QueuedCommand[]>([]);
@@ -58,6 +72,7 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [sharing, setSharing] = useState<string | null>(null);
+  const [offlineReady, setOfflineReady] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [learned, setLearned] = useState<PrefSuggestion[] | 'off' | null>(null);
   const [learning, setLearning] = useState(false);
@@ -86,6 +101,7 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
       const p = await api<OfflinePack>(`/api/v1/trips/${tripId}/offline-pack`);
       await savePack(p);
       setPack({ ...p, savedAt: Date.now() });
+      void warmOfflineAssets().then(setOfflineReady);
       setOnline(true);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
@@ -169,6 +185,93 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
           .filter((l) => l.travelerId === me && l.amountMinor !== null && l.spentAt <= t)
           .reduce((a, l) => a + (l.amountMinor ?? 0), 0)
       : 0;
+  // Reminders are derived from the plan at the current (or preview) time. Nothing here is a push
+  // notification; the card says so, and the calendar export is the way to get alerts.
+  const reminders = useMemo(() => {
+    if (!pack) return [];
+    const zone = pack.document.zone;
+    const out: { id: string; at: number; when: string; text: string }[] = [];
+    const horizon = t + 24 * 60 * 60_000;
+    if (now < tripStart)
+      out.push({
+        id: 'trip-start',
+        at: tripStart,
+        when: dateLabel(tripStart, zone).split(',')[0] ?? '',
+        text: `Trip starts at ${clock(tripStart, zone)}.`,
+      });
+    for (const e of mine) {
+      if (e.start <= t || e.start > horizon) continue;
+      if (e.fixed)
+        out.push({
+          id: `fixed-${e.id}`,
+          at: e.start,
+          when: clock(e.start, zone),
+          text: `Booked: ${e.title}. Fixed time, it will not wait.`,
+        });
+    }
+    const soon = mine.find((e) => e.start > t && e.start - t <= 60 * 60_000 && !e.fixed);
+    if (soon)
+      out.push({
+        id: `soon-${soon.id}`,
+        at: soon.start,
+        when: clock(soon.start, zone),
+        text: `${soon.title} starts ${relativeMinutes(Math.round((soon.start - t) / 60000))}.`,
+      });
+    for (const c of pack.checklist) {
+      if (c.doneAt || !c.dueAt) continue;
+      const due = Date.parse(c.dueAt);
+      if (due <= horizon)
+        out.push({
+          id: `item-${c.clientId}`,
+          at: due,
+          when: due < t ? 'overdue' : clock(due, zone),
+          text: `Checklist: ${c.label}`,
+        });
+    }
+    return out.sort((a, b) => a.at - b.at).slice(0, 6);
+  }, [pack, mine, t, now, tripStart]);
+  const [newItem, setNewItem] = useState('');
+  const replan = useMemo(() => {
+    if (!ev || !me) return { dayId: null, behindMin: 0, scenario: [], reasons: [] };
+    // A correction replaces the time of the record it corrects; the original stays for the history.
+    const mineRecorded = (pack?.actuals ?? []).filter((a) => a.travelerId === me);
+    const fixes = new Map(
+      mineRecorded
+        .filter((a) => a.type === 'correction')
+        .map((a) => [String((a.payload as { corrects?: string }).corrects ?? ''), a.observedAt]),
+    );
+    const recorded = [
+      ...mineRecorded
+        .filter((a) => a.type !== 'correction')
+        .map((a) => ({
+          type: a.type,
+          eventId: a.eventId,
+          observedAt: (a.id && fixes.get(a.id)) || a.observedAt,
+          minutes: typeof a.payload.minutes === 'number' ? a.payload.minutes : null,
+        })),
+      ...queue
+        .filter((q) => q.type.startsWith('actual.') && q.status === 'pending')
+        .map((q) => ({
+          type: q.type.slice('actual.'.length),
+          eventId: String(q.payload.eventId ?? ''),
+          observedAt: String(q.payload.observedAt ?? new Date(q.createdAt).toISOString()),
+          minutes: typeof q.payload.minutes === 'number' ? q.payload.minutes : null,
+        })),
+    ];
+    return scenarioFromActuals({ events: ev.events, actuals: recorded, travelerId: me, now: t });
+  }, [ev, me, pack?.actuals, queue, t]);
+  const pendingItems = useMemo(() => {
+    const known = new Set((pack?.checklist ?? []).map((c) => c.clientId));
+    return queue
+      .filter(
+        (q) =>
+          q.type === 'checklist.toggle' &&
+          q.status === 'pending' &&
+          typeof q.payload.label === 'string' &&
+          !known.has(String(q.payload.itemClientId)),
+      )
+      .map((q) => ({ clientId: String(q.payload.itemClientId), label: String(q.payload.label) }));
+  }, [queue, pack?.checklist]);
   const place = (e?: ScheduledEvent) =>
     pack?.document.places.find((p) => p.id === (e?.placeId ?? e?.toPlaceId));
 
@@ -261,7 +364,7 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
         <Spinner />
       </div>
     );
-  if (!session?.user) {
+  if (!userId) {
     return (
       <div className="mx-auto max-w-md p-6 text-center">
         <p>Sign in to open your trip.</p>
@@ -306,14 +409,15 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
           <h1 className="truncate font-display text-lg font-bold">{pack.title}</h1>
           <p className="text-xs text-ink-600">
             Revision {pack.revision.number} · saved {ageMin < 1 ? 'just now' : `${ageMin} min ago`}
-            {lastSync && `· synced ${clock(lastSync, pack.document.zone)}`}
+            {lastSync && ` · synced ${clock(lastSync, pack.document.zone)}`}
+            {offlineReady && ' · ready offline'}
           </p>
         </div>
         <span
           role="status"
           className={clsx(
             'inline-flex items-center gap-1 rounded-pill px-2.5 py-1 text-xs font-bold',
-            online ? 'bg-ok/15 text-ok' : 'bg-warn/20 text-[#7a4f00]',
+            online ? 'bg-ok/15 text-[#0f6b47]' : 'bg-warn/20 text-[#7a4f00]',
           )}
         >
           {online ? (
@@ -503,28 +607,37 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
                 </li>
               ))}
             </ul>
+          </Card>
+        )}
+
+        {replan.scenario.length > 0 && (
+          <Card className="!border-ember/40 !bg-white text-ink-950" aria-label="Replan">
+            <h3 className="font-semibold">
+              {replan.behindMin > 0
+                ? `You are about ${dur(replan.behindMin)} behind the plan`
+                : 'Your day has changed'}
+            </h3>
+            <ul className="mt-1 list-disc pl-5 text-sm text-ink-700">
+              {replan.reasons.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
             <Link
               href={`/trips/${tripId}`}
               className="mt-3 inline-block text-sm font-semibold text-ember-600 underline"
               onClick={() =>
                 sessionStorage.setItem(
                   `roamtwice-trip-sandbox-${tripId}`,
-                  JSON.stringify({
-                    scenario: [
-                      {
-                        type: 'day.delay',
-                        dayId: focus?.dayId ?? pack.document.days.at(-1)!.id,
-                        minutes: 30,
-                      },
-                    ],
-                    locks: [],
-                    choices: [],
-                  }),
+                  JSON.stringify({ scenario: replan.scenario, locks: [], choices: [] }),
                 )
               }
             >
               Replan the rest of the day →
             </Link>
+            <p className="mt-1 text-xs text-ink-600">
+              Opens a what-if in Trip Studio built from what you recorded. Nothing changes until the
+              group applies a fix.
+            </p>
           </Card>
         )}
 
@@ -634,31 +747,117 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
           )}
         </Card>
 
-        {pack.checklist.length > 0 && (
-          <Card className="!border-black/10 !bg-white text-ink-950">
-            <h3 className="font-semibold">Checklist</h3>
-            <ul className="mt-2 space-y-1 text-sm">
-              {pack.checklist.map((c) => (
-                <li key={c.clientId}>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      defaultChecked={!!c.doneAt}
-                      onChange={(e) =>
-                        act(
-                          'checklist.toggle',
-                          { itemClientId: c.clientId, done: e.target.checked },
-                          e.target.checked ? `Done: ${c.label}` : `Not done: ${c.label}`,
-                        )
-                      }
-                    />
-                    {c.label}
-                  </label>
+        {reminders.length > 0 && (
+          <Card className="!border-black/10 !bg-white text-ink-950" aria-label="Reminders">
+            <h3 className="flex items-center gap-2 font-semibold">
+              <Bell className="size-4" /> Reminders
+            </h3>
+            <ul className="mt-2 space-y-1.5 text-sm">
+              {reminders.map((r) => (
+                <li key={r.id} className="flex gap-2">
+                  <span className="w-20 shrink-0 font-mono text-xs leading-5 text-ink-600">
+                    {r.when}
+                  </span>
+                  <span>{r.text}</span>
                 </li>
               ))}
             </ul>
+            <p className="mt-2 text-xs text-ink-600">
+              Shown while this page is open; add the trip to your calendar for alerts.
+            </p>
           </Card>
         )}
+
+        {pack.weather && pack.weather.days.length > 0 && (
+          <Card className="!border-black/10 !bg-white text-ink-950" aria-label="Weather">
+            <h3 className="flex items-center gap-2 font-semibold">
+              <CloudSun className="size-4" /> Weather
+            </h3>
+            <ul className="mt-2 grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
+              {pack.weather.days.map((w) => (
+                <li key={w.date} className="rounded-xl bg-paper px-3 py-2">
+                  <p className="text-xs font-semibold text-ink-600">
+                    {dateLabel(Date.parse(`${w.date}T12:00:00Z`), 'UTC').split(',')[0]}
+                  </p>
+                  <p className="font-semibold">{w.summary}</p>
+                  {w.tMaxC !== null && (
+                    <p className="text-xs text-ink-700">
+                      {Math.round(w.tMinC ?? w.tMaxC)}–{Math.round(w.tMaxC)}°C
+                      {w.rainProbability !== null && ` · rain ${w.rainProbability}%`}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-ink-600">
+              {pack.weather.days[0]!.label === 'simulated'
+                ? 'Sample weather for testing (not a forecast).'
+                : `${pack.weather.days[0]!.source}, retrieved ${clock(Date.parse(pack.weather.days[0]!.retrievedAt), zone)}. Forecasts change; check again before outdoor stops.`}
+            </p>
+          </Card>
+        )}
+
+        <Card className="!border-black/10 !bg-white text-ink-950">
+          <h3 className="font-semibold">Checklist</h3>
+          {pack.checklist.length + pendingItems.length === 0 && (
+            <p className="mt-1 text-sm text-ink-600">Nothing yet. Add what you must not forget.</p>
+          )}
+          <ul className="mt-2 space-y-1 text-sm">
+            {pack.checklist.map((c) => (
+              <li key={c.clientId}>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    defaultChecked={!!c.doneAt}
+                    onChange={(e) =>
+                      act(
+                        'checklist.toggle',
+                        { itemClientId: c.clientId, done: e.target.checked },
+                        e.target.checked ? `Done: ${c.label}` : `Not done: ${c.label}`,
+                      )
+                    }
+                  />
+                  {c.label}
+                </label>
+              </li>
+            ))}
+            {pendingItems.map((c) => (
+              <li key={c.clientId} className="flex items-center gap-2 text-ink-700">
+                <input type="checkbox" disabled aria-label={`${c.label} (waiting to sync)`} />
+                {c.label}
+              </li>
+            ))}
+          </ul>
+          <form
+            className="mt-2 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const label = newItem.trim();
+              if (!label) return;
+              void act(
+                'checklist.toggle',
+                { itemClientId: newId('item'), label, done: false },
+                `Added: ${label}`,
+              );
+              setNewItem('');
+            }}
+          >
+            <label htmlFor="new-item" className="sr-only">
+              New checklist item
+            </label>
+            <input
+              id="new-item"
+              placeholder="Power bank, ID card…"
+              value={newItem}
+              maxLength={200}
+              onChange={(e) => setNewItem(e.target.value)}
+              className="h-11 min-w-0 flex-1 rounded-2xl border border-black/15 px-3 text-base"
+            />
+            <Button type="submit" variant="light" size="sm">
+              Add item
+            </Button>
+          </form>
+        </Card>
 
         {(pending.length > 0 || rejected.length > 0) && (
           <Card className="!border-black/10 !bg-white text-ink-950" aria-live="polite">
@@ -721,6 +920,17 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
             ))}
           </ol>
         </section>
+
+        {me && (
+          <MyRecords
+            tripId={tripId}
+            travelerId={me}
+            zone={zone}
+            online={online}
+            onCorrected={() => void fetchPack()}
+            titleOf={(id) => pack.document.events.find((e) => e.id === id)?.title ?? 'the trip'}
+          />
+        )}
 
         {(now > tripEnd || myRecords > 0) && (
           <Card className="!border-black/10 !bg-white text-ink-950 print:hidden">

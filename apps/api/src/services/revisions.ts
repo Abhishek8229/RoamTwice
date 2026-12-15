@@ -2,6 +2,7 @@ import { errors, HttpError, PlanDocumentSchema } from '@roamtwice/contracts';
 import type { Db, Prisma } from '@roamtwice/db';
 import {
   applyCommands,
+  canonicalJson,
   CommandError,
   ENGINE_VERSION,
   hashOf,
@@ -10,6 +11,7 @@ import {
 } from '@roamtwice/domain';
 import { atLeast, type Membership } from '../lib/access';
 import { emit } from './outbox';
+import { privatePlaceOwner } from './privacy';
 
 type Tx = Prisma.TransactionClient;
 
@@ -73,6 +75,44 @@ export function authorizeCommands(m: Membership, commands: readonly PlanCommand[
   }
 }
 
+/**
+ * Private places (a traveler's home or starting point) may only be changed by the traveler they
+ * belong to, whatever their role, and no traveler may be pointed at someone else's private
+ * place, which would reveal it to them. Checked on the document diff, so every write path
+ * (edits, merges, restores, repairs) is covered.
+ */
+export function guardPrivateChanges(
+  before: PlanDocument,
+  after: PlanDocument,
+  actorTravelerId: string | null,
+): void {
+  const deny = () => {
+    throw errors.forbidden('Only the traveler it belongs to can change a private place');
+  };
+  const afterPlaces = new Map(after.places.map((p) => [p.id, p]));
+  const afterTravelers = new Set(after.travelers.map((t) => t.id));
+  for (const p of before.places) {
+    if (!p.private) continue;
+    const owner = privatePlaceOwner(before, p.id);
+    if (owner && owner === actorTravelerId) continue;
+    const q = afterPlaces.get(p.id);
+    // Dropping the place is allowed only together with the traveler it belongs to.
+    if (!q) {
+      if (owner && afterTravelers.has(owner)) deny();
+      continue;
+    }
+    if (canonicalJson(q) !== canonicalJson(p)) deny();
+  }
+  const beforeOrigin = new Map(before.travelers.map((t) => [t.id, t.originPlaceId]));
+  for (const t of after.travelers) {
+    if (beforeOrigin.get(t.id) === t.originPlaceId) continue;
+    const place = afterPlaces.get(t.originPlaceId);
+    if (!place?.private) continue;
+    const existed = before.places.some((p) => p.id === place.id);
+    const owner = existed ? privatePlaceOwner(before, place.id) : (place.ownerTravelerId ?? t.id);
+    if (owner !== t.id) throw errors.forbidden('That starting point belongs to another traveler');
+  }
+}
 export async function lockBranch(tx: Tx, tripId: string, branchId: string) {
   const rows = await tx.$queryRaw<
     { id: string; headRevisionId: string | null; archivedAt: Date | null }[]
@@ -124,6 +164,11 @@ export async function commitRevision(db: Db, input: CommitInput): Promise<Revisi
       throw err;
     }
     next = validateDocument(next);
+    const actor = await tx.tripMember.findFirst({
+      where: { tripId: input.tripId, userId: input.authorId, removedAt: null },
+      select: { travelerId: true },
+    });
+    guardPrivateChanges(head.document as unknown as PlanDocument, next, actor?.travelerId ?? null);
     const docHash = hashOf(next);
     const rev = await tx.revision.create({
       data: {

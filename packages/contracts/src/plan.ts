@@ -80,6 +80,7 @@ export const PlaceSchema = z.object({
     .optional(),
   outdoor: z.boolean().optional(),
   private: z.boolean().optional(),
+  ownerTravelerId: z.string().max(120).optional(),
   provenance: ProvenanceSchema,
 });
 
@@ -93,6 +94,7 @@ export const TravelerSchema = z.object({
   avoidOvernightHard: z.boolean().optional(),
   maxContinuousSittingMin: z.number().int().positive().max(2000).optional(),
   maxWalkMinPerDay: z.number().int().positive().max(1440).optional(),
+  restMinPerDay: z.number().int().positive().max(600).optional(),
 });
 
 export const EventSchema = z.object({

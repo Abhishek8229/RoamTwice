@@ -1,11 +1,15 @@
 'use client';
 
+import 'maplibre-gl/dist/maplibre-gl.css';
+import './map.css';
+import { MapLoading } from './MapLoading';
 import { ensureMaplibre } from '@/lib/map/maplibre';
 import type {
   GeoJSONSource,
   LngLatBoundsLike,
   Map as MLMap,
   MapLayerMouseEvent,
+  Marker,
   ErrorEvent,
 } from 'maplibre-gl';
 import type { Feature } from 'geojson';
@@ -13,7 +17,8 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import type { LngLat, PlanDocument } from '@roamtwice/domain';
 import { daylight, sceneAt, type PlaybackIndex, type Scene } from '@roamtwice/simulation';
 import { localStyle, OPENFREEMAP_STYLE, terrainSource } from '@/lib/map/style';
-import { usePrefs, useReducedMotion } from '@/lib/prefs';
+import { isSoftwareRenderer, usePrefs, useReducedMotion } from '@/lib/prefs';
+import { toast } from '@/components/ui/Toast';
 import type { ClockStore } from '@/lib/playback/clock';
 
 export interface TripMapHandle {
@@ -35,6 +40,8 @@ interface Props {
   onUserMove?: () => void;
   onFallback?: (reason: string) => void;
   initialView?: { center: LngLat; zoom: number };
+  /** Other members' map cursors: where each is looking (their selected stop). */
+  peerPins?: readonly { id: string; name: string; color: string; lngLat: LngLat }[];
 }
 
 const MODE_COLOR: Record<string, string> = {
@@ -100,7 +107,7 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
   const propsRef = useRef(props);
   propsRef.current = props;
   const [ready, setReady] = useState(false);
-  const { lowPower, terrain, buildings, mapMode } = usePrefs();
+  const { lowPower, terrain, buildings, mapMode, graphicsAuto } = usePrefs();
   const reduced = useReducedMotion();
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
@@ -115,6 +122,43 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
       [Math.max(...lngs), Math.max(...lats)],
     ];
   };
+
+  // Live presence: one small labelled pin per other member at the stop they are looking at.
+  const pins = useRef(new Map<string, { marker: Marker; key: string }>());
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    const maplibregl = ensureMaplibre();
+    const want = new Map((props.peerPins ?? []).map((p) => [p.id, p]));
+    for (const [id, pin] of pins.current)
+      if (!want.has(id)) {
+        pin.marker.remove();
+        pins.current.delete(id);
+      }
+    for (const p of want.values()) {
+      const key = `${p.lngLat[0]},${p.lngLat[1]},${p.name},${p.color}`;
+      const have = pins.current.get(p.id);
+      if (have?.key === key) continue;
+      have?.marker.remove();
+      const el = document.createElement('div');
+      el.className = 'peer-pin';
+      el.setAttribute('role', 'img');
+      el.setAttribute('aria-label', `${p.name} is looking here`);
+      el.style.setProperty('--peer', p.color);
+      el.textContent = p.name.slice(0, 1).toUpperCase();
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [14, -6] })
+        .setLngLat(p.lngLat as [number, number])
+        .addTo(map);
+      pins.current.set(p.id, { marker, key });
+    }
+  }, [props.peerPins, ready]);
+  useEffect(() => {
+    const all = pins.current;
+    return () => {
+      for (const pin of all.values()) pin.marker.remove();
+      all.clear();
+    };
+  }, []);
 
   useImperativeHandle(ref, () => ({
     flyTo: (lngLat, zoom = 13) =>
@@ -224,6 +268,7 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
       }
       addTripLayers(map);
       setReady(true);
+      adaptGraphics(map);
     });
     return () => {
       disposed = true;
@@ -234,6 +279,42 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapMode, lowPower, terrain, buildings]);
 
+  /**
+   * Automatic quality adaptation (brief section 16): on a software WebGL renderer, or when the
+   * first seconds of rendering run below ~20 fps, switch to light graphics (no terrain or 3D
+   * buildings, 1x pixel ratio, no antialiasing) and say so. Users can turn it back in Settings.
+   */
+  function adaptGraphics(map: MLMap) {
+    if (!graphicsAuto || lowPower) return;
+    const downgrade = (why: string) => {
+      // Rebuild the map outside MapLibre's own load/render callbacks.
+      setTimeout(() => usePrefs.getState().set({ lowPower: true, autoDowngraded: true }), 0);
+      toast(
+        `${why} Switched to light graphics for smoother playback (Settings to change).`,
+        'info',
+      );
+    };
+    const gl = map.painter?.context?.gl as WebGLRenderingContext | undefined;
+    if (gl && isSoftwareRenderer(gl)) return downgrade('This device draws maps without a GPU.');
+    const frames: number[] = [];
+    let last = performance.now();
+    let raf = 0;
+    const started = last;
+    const sample = (t: number) => {
+      frames.push(t - last);
+      last = t;
+      if (t - started < 3000 && mapRef.current === map) raf = requestAnimationFrame(sample);
+      else {
+        frames.sort((a, b) => a - b);
+        const median = frames[Math.floor(frames.length / 2)] ?? 0;
+        if (mapRef.current === map && frames.length > 10 && median > 50)
+          downgrade('Playback was running slowly.');
+      }
+    };
+    // Measure after the first tiles settle.
+    setTimeout(() => (raf = requestAnimationFrame(sample)), 1500);
+    map.once('remove', () => cancelAnimationFrame(raf));
+  }
   function addTripLayers(map: MLMap) {
     const empty = { type: 'FeatureCollection' as const, features: [] };
     map.addSource('trip-routes', { type: 'geojson', data: empty, lineMetrics: true });
@@ -457,6 +538,8 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
     const names = new Map(props.plan.travelers.map((t) => [t.id, t.name]));
     const draw = () => {
       pending = false;
+      // The map may have been replaced (quality change) between scheduling and drawing.
+      if (mapRef.current !== map || !map.isStyleLoaded()) return;
       const t = props.clock.getState().t;
       const scene: Scene = sceneAt(props.plan, index, t);
       const zoom = map.getZoom();
@@ -566,6 +649,7 @@ export const TripMap = forwardRef<TripMapHandle, Props>(function TripMap(props, 
         role="application"
         aria-label="Trip map. Use the itinerary list for an accessible alternative."
       />
+      {!ready && <MapLoading variant="map" label="Loading map…" />}
     </div>
   );
 });

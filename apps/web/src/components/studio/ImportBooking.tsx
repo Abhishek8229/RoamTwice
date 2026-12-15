@@ -44,6 +44,7 @@ export function ImportBooking({
 }) {
   const [busy, setBusy] = useState(false);
   const [pasted, setPasted] = useState('');
+  const [link, setLink] = useState('');
   const [upload, setUpload] = useState<{ id: string; extracted: Extracted } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -90,7 +91,7 @@ export function ImportBooking({
           <FileUp className="size-6 text-saffron" aria-hidden />
           <span className="font-semibold">Choose a confirmation file</span>
           <span className="text-xs text-ink-400">
-            JPEG, PNG, WebP or PDF up to 8-10 MB, or text
+            PDF tickets are read automatically; for photos (JPEG, PNG, WebP) you type the details
           </span>
           <input
             type="file"
@@ -122,6 +123,46 @@ export function ImportBooking({
         >
           Read pasted text
         </Button>
+        <form
+          className="flex gap-2"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!link.trim()) return;
+            setBusy(true);
+            setError(null);
+            try {
+              const r = await api<
+                | { restricted: true; message: string }
+                | { restricted?: false; uploadId: string; extracted: Extracted }
+              >(`/api/v1/trips/${tripId}/imports/url`, {
+                method: 'POST',
+                json: { url: link.trim() },
+              });
+              if (r.restricted) setError(r.message);
+              else setUpload({ id: r.uploadId, extracted: r.extracted });
+            } catch (err) {
+              setError((err as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <label htmlFor="ib-link" className="sr-only">
+            Link to a booking page
+          </label>
+          <input
+            id="ib-link"
+            type="url"
+            inputMode="url"
+            placeholder="…or paste a link to a booking page"
+            className={clsx(inputClass, 'h-10 min-w-0 flex-1 text-sm')}
+            value={link}
+            onChange={(e) => setLink(e.target.value)}
+          />
+          <Button type="submit" variant="ghost" size="sm" busy={busy} disabled={!link.trim()}>
+            Read link
+          </Button>
+        </form>
         {error && (
           <p role="alert" className="text-risk">
             {error}

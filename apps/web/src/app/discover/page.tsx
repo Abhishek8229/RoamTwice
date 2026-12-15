@@ -2,21 +2,32 @@
 
 import Link from 'next/link';
 import { Suspense, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { AlertOctagon, Clock, MapPin, Users } from 'lucide-react';
-import type { Objective, RankedDestination, JourneyOption } from '@roamtwice/domain';
+import {
+  surpriseSeedFor,
+  type BudgetFirstIntent,
+  type CandidateAssessment,
+  type Extracted,
+  type JourneyOption,
+  type Objective,
+  type RankedDestination,
+  type SurpriseOutcome,
+} from '@roamtwice/domain';
 import { AppShell, PageTitle } from '@/components/AppShell';
 import { Badge, Card, EvidenceChip, ErrorNote, Spinner } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
-import { dayClock, inr } from '@/lib/format';
+import { dayClock, dur, inr } from '@/lib/format';
+import { LimitsCard, SurpriseCard, type DiscoveryWindow } from './modes';
 
 interface DiscoverResponse {
   supported: boolean;
   message?: string;
   sample?: boolean;
   objective: Objective;
+  party?: { canonical: boolean; size: number };
   travelers: {
     id: string;
     name: string;
@@ -42,6 +53,15 @@ interface DiscoverResponse {
   results: RankedDestination[];
   alternates: { objective: Objective; top: string | null }[];
   coverage: { origins: string[]; dataset: string };
+  discovery?: {
+    budgetFirst: Extracted<BudgetFirstIntent> | null;
+    budgetPerPersonMinor: number | null;
+    window: DiscoveryWindow | null;
+    rules: string[];
+    order: string[];
+    assessments: CandidateAssessment[];
+    surprise: SurpriseOutcome | null;
+  };
 }
 
 const OBJECTIVE_LABEL: Record<Objective, string> = {
@@ -56,6 +76,8 @@ const Z = 'Asia/Kolkata';
 
 function Discover() {
   const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
   const prompt = params.get('prompt') ?? undefined;
   // Answers carried from the intake questions (/plan/new).
   const returnBy = params.get('returnBy') ?? undefined;
@@ -63,10 +85,22 @@ function Discover() {
   const avoidHard = avoidParam === null ? undefined : avoidParam === '1';
   const budgetCovers = (params.get('budgetCovers') ?? undefined) as
     'door_to_door' | 'local_only' | undefined;
+  // The surprise seed lives in the URL so a refresh or a shared link reproduces the same pick.
+  const seedParam = Number(params.get('surprise'));
+  const seed = Number.isInteger(seedParam) && seedParam >= 1 ? seedParam : undefined;
   const [objective, setObjective] = useState<Objective>('most_shared_time');
   const [earlyDeadline, setEarlyDeadline] = useState(false);
   const q = useQuery({
-    queryKey: ['discover', prompt, objective, earlyDeadline, returnBy, avoidHard, budgetCovers],
+    queryKey: [
+      'discover',
+      prompt,
+      objective,
+      earlyDeadline,
+      returnBy,
+      avoidHard,
+      budgetCovers,
+      seed,
+    ],
     queryFn: () =>
       api<DiscoverResponse>('/api/v1/discover', {
         method: 'POST',
@@ -79,19 +113,51 @@ function Discover() {
           returnBy,
           avoidHard,
           budgetCovers,
+          surprise: seed,
         },
       }),
+    placeholderData: keepPreviousData,
   });
+  const setSeed = (next: number | null) => {
+    const p = new URLSearchParams(params.toString());
+    if (next === null) p.delete('surprise');
+    else p.set('surprise', String(next));
+    const qs = p.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
   const d = q.data;
   const nameOf = (id: string) => d?.travelers.find((t) => t.id === id)?.name ?? id;
   const optionOf = (cid: string, oid: string) =>
     d?.candidates.find((c) => c.id === cid)?.options.find((o) => o.id === oid);
+  const canonical = d?.party?.canonical ?? true;
+  const disc = d?.discovery;
+  const assessmentOf = (id: string) => disc?.assessments.find((a) => a.candidateId === id);
+  const budgetSet = disc?.budgetPerPersonMinor != null;
+  const modeActive = budgetSet || !!disc?.window;
+  const ordered =
+    d && disc && modeActive
+      ? disc.order.map((id) => d.results.find((r) => r.candidateId === id)!).filter(Boolean)
+      : (d?.results ?? []);
+  const nameOfCandidate = (id: string) => d?.candidates.find((c) => c.id === id)?.name ?? id;
+  const planHref = (r: RankedDestination) => {
+    const back = encodeURIComponent(`/discover?${params.toString()}`);
+    if (canonical) return `/plan/generate?dest=${r.candidateId}&group=1&back=${back}`;
+    const stay = assessmentOf(r.candidateId)?.stay;
+    return `/plan/generate?${new URLSearchParams({
+      dest: r.candidateId,
+      ...(stay ? { start: stay.startDate, days: String(stay.days) } : {}),
+    }).toString()}&back=${back}`;
+  };
 
   return (
     <>
       <PageTitle
         kicker="Where can we realistically go?"
-        title="Compare destinations for the group"
+        title={
+          d?.party && !d.party.canonical && d.party.size === 1
+            ? 'Where can you go?'
+            : 'Compare destinations for the group'
+        }
       />
       {q.isLoading && <Spinner label="Comparing door-to-door options" />}
       {q.error && <ErrorNote error={q.error} onRetry={() => q.refetch()} />}
@@ -126,6 +192,30 @@ function Discover() {
               ))}
             </select>
           </div>
+          {disc && (
+            <div className="grid gap-5 lg:grid-cols-2">
+              <LimitsCard
+                budgetFirst={disc.budgetFirst}
+                budgetPerPersonMinor={disc.budgetPerPersonMinor}
+                budgetCovers={d.answers?.budgetCovers ?? 'door_to_door'}
+                window={disc.window}
+                rules={disc.rules}
+              />
+              <SurpriseCard
+                surprise={disc.surprise}
+                busy={q.isFetching}
+                nameOf={nameOfCandidate}
+                assessmentOf={assessmentOf}
+                onStart={() => setSeed(surpriseSeedFor(prompt ?? ''))}
+                onReroll={(next) => setSeed(next)}
+                onClear={() => setSeed(null)}
+                planHref={(id) => {
+                  const r = d.results.find((x) => x.candidateId === id);
+                  return r ? planHref(r) : null;
+                }}
+              />
+            </div>
+          )}
           <Card className="text-sm">
             <h2 className="mb-2 flex items-center gap-2 font-semibold">
               <Users className="size-4" /> Travelers and limits
@@ -162,29 +252,58 @@ function Discover() {
                 </li>
               ))}
             </ul>
-            <label className="mt-3 flex items-center gap-2 text-ink-200">
-              <input
-                type="checkbox"
-                checked={earlyDeadline}
-                onChange={(e) => setEarlyDeadline(e.target.checked)}
-              />
-              What if Aditi must be home by <strong>Sunday 20:00</strong>?
-            </label>
+            {canonical && (
+              <label className="mt-3 flex items-center gap-2 text-ink-200">
+                <input
+                  type="checkbox"
+                  checked={earlyDeadline}
+                  onChange={(e) => setEarlyDeadline(e.target.checked)}
+                />
+                What if Aditi must be home by <strong>Sunday 20:00</strong>?
+              </label>
+            )}
           </Card>
-          <ol className="space-y-3">
-            {d.results.map((r) => {
+          <ol className="space-y-3" aria-label="Destinations">
+            {ordered.map((r) => {
               const c = d.candidates.find((x) => x.id === r.candidateId)!;
+              const a = assessmentOf(r.candidateId);
+              const marker = modeActive
+                ? a?.passes
+                  ? String(a.position)
+                  : a?.budget === 'unknown'
+                    ? '?'
+                    : '×'
+                : (r.rank ?? '×');
+              const picked = disc?.surprise?.pickId === r.candidateId;
+              const costUnknown = !!a?.missing.length;
               return (
                 <li key={r.candidateId}>
-                  <Card className={clsx(!r.feasible && 'border-risk/40')}>
+                  <Card
+                    className={clsx(
+                      (!r.feasible || (modeActive && a && !a.passes)) && 'border-risk/40',
+                      picked && 'border-saffron/70 ring-1 ring-saffron/50',
+                    )}
+                  >
                     <div className="flex flex-wrap items-start gap-3">
                       <span
+                        role="img"
+                        aria-label={
+                          marker === '?'
+                            ? 'Cannot confirm it passes'
+                            : marker === '×'
+                              ? 'Does not pass'
+                              : `Rank ${marker}`
+                        }
                         className={clsx(
                           'grid size-10 shrink-0 place-items-center rounded-full font-display text-lg font-bold',
-                          r.feasible ? 'bg-ember text-ink-950' : 'bg-risk/30 text-white',
+                          marker === '?'
+                            ? 'bg-unknown/40 text-white'
+                            : r.feasible && marker !== '×'
+                              ? 'bg-ember text-ink-950'
+                              : 'bg-risk/30 text-white',
                         )}
                       >
-                        {r.rank ?? '×'}
+                        {marker}
                       </span>
                       <div className="min-w-0 flex-1">
                         <h3 className="font-display text-xl font-semibold">
@@ -192,31 +311,91 @@ function Discover() {
                           <span className="text-sm font-normal text-ink-400">· {c.region}</span>
                         </h3>
                         <p className="text-xs text-ink-400">{c.tags.join(' · ')}</p>
+                        {(a?.budget || picked) && (
+                          <p className="mt-1 flex flex-wrap gap-1.5">
+                            {picked && <Badge tone="warn">Surprise pick</Badge>}
+                            {a?.budget === 'fits' && <Badge tone="ok">Fits your budget</Badge>}
+                            {a?.budget === 'unknown' && (
+                              <Badge tone="unknown">Can’t confirm it fits</Badge>
+                            )}
+                            {a?.budget === 'over' && <Badge tone="risk">Over budget</Badge>}
+                          </p>
+                        )}
                       </div>
                       <EvidenceChip provenance={c.provenance} />
+                      {r.feasible && (
+                        <Link
+                          href={planHref(r)}
+                          className="tactile inline-flex h-9 items-center rounded-pill bg-ember px-4 text-sm font-semibold text-ink-950"
+                        >
+                          Plan {r.name}
+                        </Link>
+                      )}
                     </div>
                     {r.feasible ? (
                       <>
                         <dl className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-5">
-                          <Stat label="Together" value={`${Math.round(r.sharedMin / 60)} h`} />
-                          <Stat label="Group cost" value={inr(r.groupCostMinor ?? 0)} />
-                          <Stat label="Max per person" value={inr(r.maxPersonalMinor ?? 0)} />
                           <Stat
-                            label="Arrival spread"
-                            value={`${Math.round(r.arrivalSpreadMin / 60)} h`}
+                            label={disc?.window ? 'Usable there' : 'Together'}
+                            value={
+                              disc?.window
+                                ? dur(a?.usableMin ?? r.sharedMin)
+                                : `${Math.round(r.sharedMin / 60)} h`
+                            }
                           />
+                          <Stat
+                            label="Group cost"
+                            value={
+                              costUnknown
+                                ? a!.knownGroupMinor
+                                  ? `≥ ${inr(a!.knownGroupMinor)}`
+                                  : 'Unknown'
+                                : inr(r.groupCostMinor ?? 0)
+                            }
+                          />
+                          <Stat
+                            label="Max per person"
+                            value={
+                              costUnknown
+                                ? a!.knownMaxPerPersonMinor
+                                  ? `≥ ${inr(a!.knownMaxPerPersonMinor)}`
+                                  : 'Unknown'
+                                : inr(r.maxPersonalMinor ?? 0)
+                            }
+                          />
+                          {disc?.window ? (
+                            <Stat label="Travelling" value={dur(a?.travelMin ?? 0)} />
+                          ) : (
+                            <Stat
+                              label="Arrival spread"
+                              value={`${Math.round(r.arrivalSpreadMin / 60)} h`}
+                            />
+                          )}
                           <Stat label="Fatigue score" value={String(r.fatigue)} />
                         </dl>
                         <ul className="mt-3 space-y-1 text-sm text-ink-200">
+                          {a?.windowNote && <li>• {a.windowNote}</li>}
+                          {a?.budgetNote && (
+                            <li
+                              className={clsx(
+                                a.budget === 'fits' && 'text-[#9ff0d4]',
+                                a.budget === 'over' && 'text-[#ffb3a8]',
+                                a.budget === 'unknown' && 'text-[#c9c2ff]',
+                              )}
+                            >
+                              • {a.budgetNote}
+                            </li>
+                          )}
+                          {a?.fix && <li className="text-ink-300">• To make it fit: {a.fix}</li>}
                           {r.reasons.map((x) => (
                             <li key={x}>• {x}</li>
                           ))}
-                          {r.fitsAllBudgets === false && (
+                          {!budgetSet && r.fitsAllBudgets === false && (
                             <li className="text-[#ffb3a8]">
                               • Over at least one traveler’s stated budget
                             </li>
                           )}
-                          {r.fitsAllBudgets === true && (
+                          {!budgetSet && r.fitsAllBudgets === true && (
                             <li className="text-[#9ff0d4]">
                               • Within everyone’s stated budget
                               {d.answers?.budgetCovers === 'local_only'
@@ -237,63 +416,71 @@ function Discover() {
                           <summary className="cursor-pointer font-semibold text-saffron">
                             Each traveler’s journey
                           </summary>
-                          <table className="mt-2 w-full text-left text-xs">
-                            <thead className="text-ink-400">
-                              <tr>
-                                <th className="py-1">Traveler</th>
-                                <th>There</th>
-                                <th>Back</th>
-                                <th className="text-right">Transport</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {r.choices.map((ch) => {
-                                const o = optionOf(r.candidateId, ch.outId);
-                                const b = optionOf(r.candidateId, ch.backId);
-                                return (
-                                  <tr
-                                    key={ch.travelerId}
-                                    className="border-t border-white/5 align-top"
-                                  >
-                                    <td className="py-1.5 font-semibold">
-                                      {nameOf(ch.travelerId)}
-                                    </td>
-                                    <td>
-                                      {o?.legs
-                                        .map(
-                                          (l) =>
-                                            `${l.mode} ${dayClock(l.depart, Z)}→${dayClock(l.arrive, Z).split(' ').at(-1)}`,
-                                        )
-                                        .join(', ')}
-                                    </td>
-                                    <td>
-                                      {b?.legs
-                                        .map(
-                                          (l) =>
-                                            `${l.mode} ${dayClock(l.depart, Z)}→${dayClock(l.arrive, Z).split(' ').at(-1)}`,
-                                        )
-                                        .join(', ')}
-                                    </td>
-                                    <td className="text-right font-mono">
-                                      {ch.transportCostMinor === null
-                                        ? 'unknown'
-                                        : inr(ch.transportCostMinor)}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
+                          <div className="overflow-x-auto">
+                            <table className="mt-2 w-full text-left text-xs">
+                              <thead className="text-ink-400">
+                                <tr>
+                                  <th className="py-1">Traveler</th>
+                                  <th>There</th>
+                                  <th>Back</th>
+                                  <th className="text-right">Transport</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {r.choices.map((ch) => {
+                                  const o = optionOf(r.candidateId, ch.outId);
+                                  const b = optionOf(r.candidateId, ch.backId);
+                                  return (
+                                    <tr
+                                      key={ch.travelerId}
+                                      className="border-t border-white/5 align-top"
+                                    >
+                                      <td className="py-1.5 font-semibold">
+                                        {nameOf(ch.travelerId)}
+                                      </td>
+                                      <td>
+                                        {o?.legs
+                                          .map(
+                                            (l) =>
+                                              `${l.mode} ${dayClock(l.depart, Z)}→${dayClock(l.arrive, Z).split(' ').at(-1)}`,
+                                          )
+                                          .join(', ')}
+                                      </td>
+                                      <td>
+                                        {b?.legs
+                                          .map(
+                                            (l) =>
+                                              `${l.mode} ${dayClock(l.depart, Z)}→${dayClock(l.arrive, Z).split(' ').at(-1)}`,
+                                          )
+                                          .join(', ')}
+                                      </td>
+                                      <td className="text-right font-mono">
+                                        {ch.transportCostMinor === null
+                                          ? 'unknown'
+                                          : inr(ch.transportCostMinor)}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
                         </details>
                       </>
                     ) : (
-                      <ul className="mt-3 space-y-1 text-sm">
-                        {r.blockers.map((b, i) => (
-                          <li key={i} className="flex items-start gap-2 text-[#ffd0c9]">
-                            <AlertOctagon className="mt-0.5 size-4 shrink-0" /> {b.reason}
-                          </li>
-                        ))}
-                      </ul>
+                      <>
+                        <ul className="mt-3 space-y-1 text-sm">
+                          {r.blockers.map((b, i) => (
+                            <li key={i} className="flex items-start gap-2 text-[#ffd0c9]">
+                              <AlertOctagon className="mt-0.5 size-4 shrink-0" aria-hidden />{' '}
+                              {b.reason}
+                            </li>
+                          ))}
+                        </ul>
+                        {a?.fix && (
+                          <p className="mt-2 text-sm text-ink-300">To make it work: {a.fix}</p>
+                        )}
+                      </>
                     )}
                   </Card>
                 </li>
@@ -305,11 +492,11 @@ function Discover() {
               <Clock className="size-4" /> Other ways to choose
             </p>
             <ul className="mt-1 grid gap-1 sm:grid-cols-2">
-              {d.alternates.map((a) => (
-                <li key={a.objective}>
-                  {OBJECTIVE_LABEL[a.objective]}:{' '}
+              {d.alternates.map((x) => (
+                <li key={x.objective}>
+                  {OBJECTIVE_LABEL[x.objective]}:{' '}
                   <strong>
-                    {d.candidates.find((c) => c.id === a.top)?.name ?? 'nothing feasible'}
+                    {d.candidates.find((c) => c.id === x.top)?.name ?? 'nothing feasible'}
                   </strong>
                 </li>
               ))}

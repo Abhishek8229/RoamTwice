@@ -1,22 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { use, useEffect, useMemo, useRef, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowUp,
-  Download,
-  Film,
-  ImagePlus,
-  Pause,
-  Play,
-  Share2,
-  Square,
-} from 'lucide-react';
-import { drawFrame, totalFrames, type Ctx2D, type Story } from '@roamtwice/story';
+import { ArrowLeft, Download, Film, ImagePlus, Share2, Square } from 'lucide-react';
+import type { Story } from '@roamtwice/story';
 import { AppShell, PageTitle, inputClass } from '@/components/AppShell';
+import { SceneList } from '@/components/memories/SceneList';
+import { StoryPreview } from '@/components/memories/StoryPreview';
+import { usePhotoImages } from '@/components/memories/usePhotoImages';
 import {
   Badge,
   Button,
@@ -28,7 +20,6 @@ import {
 } from '@/components/ui/primitives';
 import { toast } from '@/components/ui/Toast';
 import { api } from '@/lib/api';
-import { useReducedMotion } from '@/lib/prefs';
 import { canOrganize, useBranch, useTrip } from '@/lib/trip';
 import { useRequireUser } from '@/lib/useRequireUser';
 
@@ -40,8 +31,6 @@ interface Recap {
   renderError: string | null;
   expiresAt: string | null;
 }
-
-const FPS = 30;
 
 /** F11: private recap, story editor, deterministic preview, async video render and controlled sharing. */
 export default function MemoriesPage({ params }: { params: Promise<{ tripId: string }> }) {
@@ -59,6 +48,8 @@ export default function MemoriesPage({ params }: { params: Promise<{ tripId: str
       ['queued', 'rendering'].includes(q.state.data?.recap?.renderState ?? '') ? 1000 : false,
   });
   const [draft, setDraft] = useState<Story | null>(null);
+  const [seek, setSeek] = useState<{ id: string; n: number } | null>(null);
+  const images = usePhotoImages(draft);
   useEffect(() => {
     if (recap.data?.recap) setDraft(recap.data.recap.story);
   }, [recap.data?.recap?.story]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -74,7 +65,13 @@ export default function MemoriesPage({ params }: { params: Promise<{ tripId: str
         method: 'PUT',
         json: {
           order: draft!.slides.map((s) => s.id),
-          slides: draft!.slides.map((s) => ({ id: s.id, include: s.include, caption: s.caption })),
+          slides: draft!.slides.map((s) => ({
+            id: s.id,
+            include: s.include,
+            caption: s.caption,
+            ...(s.photoId ? { crop: s.crop ?? null } : {}),
+          })),
+          presentation: { reducedMotion: draft!.presentation?.reducedMotion === true },
         },
       }),
     onSuccess: () => {
@@ -117,14 +114,7 @@ export default function MemoriesPage({ params }: { params: Promise<{ tripId: str
   };
 
   const r = recap.data?.recap;
-  const move = (i: number, d: -1 | 1) => {
-    if (!draft) return;
-    const s = [...draft.slides];
-    const j = i + d;
-    if (j < 0 || j >= s.length) return;
-    [s[i], s[j]] = [s[j]!, s[i]!];
-    setDraft({ ...draft, slides: s });
-  };
+  const focusScene = (id: string) => setSeek((s) => ({ id, n: (s?.n ?? 0) + 1 }));
 
   if (!user || recap.isLoading)
     return (
@@ -160,7 +150,7 @@ export default function MemoriesPage({ params }: { params: Promise<{ tripId: str
         <div className="grid gap-5 lg:grid-cols-[22rem_1fr]">
           <div className="space-y-4">
             <Card>
-              <Preview story={draft} tripId={tripId} />
+              <StoryPreview story={draft} images={images} seek={seek} />
             </Card>
             <Card>
               <h2 className="flex items-center gap-2 font-display text-lg font-semibold">
@@ -170,6 +160,13 @@ export default function MemoriesPage({ params }: { params: Promise<{ tripId: str
                 Vertical 720×1280 MP4, rendered on the server from the same frames as the preview.
                 Private link, expires after 30 days.
               </p>
+              <Switch
+                id="story-reduced-motion"
+                label="Reduced motion"
+                description="No animation in the preview or the video: each scene appears in its final state. Save the story before rendering."
+                checked={draft.presentation?.reducedMotion === true}
+                onChange={(v) => setDraft({ ...draft, presentation: { reducedMotion: v } })}
+              />
               {(r.renderState === 'queued' || r.renderState === 'rendering') && (
                 <div className="mt-3" aria-live="polite">
                   <div className="flex items-center justify-between text-sm">
@@ -256,73 +253,12 @@ export default function MemoriesPage({ params }: { params: Promise<{ tripId: str
                   Save story
                 </Button>
               </div>
-              <ol className="mt-3 space-y-2">
-                {draft.slides.map((s, i) => (
-                  <li key={s.id} className="rounded-2xl bg-white/5 p-3">
-                    <div className="flex items-center gap-2">
-                      <Badge>{s.kind.replace(/_/g, ' ')}</Badge>
-                      <span className="flex-1" />
-                      <button
-                        aria-label={`Move ${s.kind} up`}
-                        onClick={() => move(i, -1)}
-                        className="grid size-8 place-items-center rounded-full hover:bg-white/10"
-                      >
-                        <ArrowUp className="size-4" />
-                      </button>
-                      <button
-                        aria-label={`Move ${s.kind} down`}
-                        onClick={() => move(i, 1)}
-                        className="grid size-8 place-items-center rounded-full hover:bg-white/10"
-                      >
-                        <ArrowDown className="size-4" />
-                      </button>
-                    </div>
-                    <Switch
-                      id={`inc-${s.id}`}
-                      label="Include"
-                      checked={s.include}
-                      onChange={(v) =>
-                        setDraft({
-                          ...draft,
-                          slides: draft.slides.map((x) =>
-                            x.id === s.id ? { ...x, include: v } : x,
-                          ),
-                        })
-                      }
-                    />
-                    <label className="block text-xs text-ink-300" htmlFor={`cap-${s.id}`}>
-                      Caption (also the accessible text)
-                    </label>
-                    <input
-                      id={`cap-${s.id}`}
-                      className={`${inputClass} mt-1 h-10 text-sm`}
-                      maxLength={200}
-                      value={s.caption}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          slides: draft.slides.map((x) =>
-                            x.id === s.id ? { ...x, caption: e.target.value } : x,
-                          ),
-                        })
-                      }
-                    />
-                    {s.stats && (
-                      <ul className="mt-2 grid grid-cols-2 gap-1 text-xs text-ink-300">
-                        {s.stats.map((st) => (
-                          <li key={st.label}>
-                            {st.label}: <strong className="text-white">{st.value}</strong>{' '}
-                            <span className="text-ink-400">({st.basis})</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {s.items && s.items.length > 0 && (
-                      <p className="mt-2 text-xs text-ink-300">{s.items.join(' · ')}</p>
-                    )}
-                  </li>
-                ))}
-              </ol>
+              <SceneList
+                story={draft}
+                images={images}
+                onChange={setDraft}
+                onFocusScene={focusScene}
+              />
               <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-pill bg-white/10 px-4 py-2 text-sm font-semibold hover:bg-white/20">
                 <ImagePlus className="size-4" />{' '}
                 {uploading ? 'Uploading…' : 'Add a photo (private)'}
@@ -346,99 +282,6 @@ export default function MemoriesPage({ params }: { params: Promise<{ tripId: str
         </div>
       )}
     </AppShell>
-  );
-}
-
-function Preview({ story, tripId }: { story: Story; tripId: string }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const reduced = useReducedMotion();
-  const [playing, setPlaying] = useState(false);
-  const [frame, setFrame] = useState(Math.round(FPS * 0.8)); // poster frame after the title fades in
-  const [images, setImages] = useState<
-    Record<string, { width: number; height: number; image: unknown }>
-  >({});
-  const n = useMemo(() => totalFrames(story, FPS), [story]);
-  useEffect(() => {
-    const ids = story.slides.filter((s) => s.kind === 'photo' && s.photoId).map((s) => s.photoId!);
-    void Promise.all(
-      ids.map(async (id) => {
-        const { url } = await api<{ url: string }>(`/api/v1/uploads/${id}`);
-        const img = new Image();
-        img.src = url;
-        await img.decode();
-        return [id, { width: img.naturalWidth, height: img.naturalHeight, image: img }] as const;
-      }),
-    )
-      .then((pairs) => setImages(Object.fromEntries(pairs)))
-      .catch(() => undefined);
-  }, [story, tripId]);
-  useEffect(() => {
-    const c = ref.current?.getContext('2d');
-    if (c)
-      drawFrame(c as unknown as Ctx2D, story, frame, {
-        width: 540,
-        height: 960,
-        fps: FPS,
-        fontFamily: 'Inter, sans-serif',
-        reducedMotion: reduced,
-        images,
-      });
-  }, [frame, story, reduced, images]);
-  useEffect(() => {
-    if (!playing) return;
-    let raf = 0;
-    const t0 = performance.now() - (frame / FPS) * 1000;
-    const loop = (now: number) => {
-      const f = Math.floor(((now - t0) / 1000) * FPS);
-      if (f >= n) {
-        setPlaying(false);
-        setFrame(n - 1);
-        return;
-      }
-      setFrame(f);
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, n]);
-  const included = story.slides.filter((s) => s.include);
-  return (
-    <div>
-      <canvas
-        ref={ref}
-        width={540}
-        height={960}
-        className="aspect-[9/16] w-full rounded-2xl"
-        role="img"
-        aria-label={`Recap preview: ${included
-          .map((s) => s.caption)
-          .filter(Boolean)
-          .join('. ')}`}
-      />
-      <div className="mt-2 flex items-center gap-2">
-        <Button
-          size="sm"
-          variant="primary"
-          icon={playing ? <Pause className="size-4" /> : <Play className="size-4" />}
-          onClick={() => (frame >= n - 1 ? (setFrame(0), setPlaying(true)) : setPlaying(!playing))}
-        >
-          {playing ? 'Pause' : 'Play'}
-        </Button>
-        <input
-          type="range"
-          min={0}
-          max={n - 1}
-          value={frame}
-          onChange={(e) => setFrame(Number(e.target.value))}
-          aria-label="Preview position"
-          className="flex-1 accent-[#ff6b4a]"
-        />
-        <span className="font-mono text-xs text-ink-400">
-          {(frame / FPS).toFixed(1)}s / {(n / FPS).toFixed(0)}s
-        </span>
-      </div>
-    </div>
   );
 }
 

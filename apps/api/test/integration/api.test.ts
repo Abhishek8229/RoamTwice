@@ -35,6 +35,34 @@ describe('identity and isolation (stage 4)', () => {
     ).toBe(404);
   });
 
+  it('limits credential attempts per address but not session reads from a shared network', async () => {
+    const reads = [];
+    for (let i = 0; i < 80; i++)
+      reads.push(
+        (
+          await h.app.inject({
+            method: 'GET',
+            url: '/api/auth/get-session',
+            remoteAddress: '10.9.9.1',
+          })
+        ).statusCode,
+      );
+    expect(reads.filter((s) => s === 429)).toHaveLength(0);
+    const tries = [];
+    for (let i = 0; i < 65; i++)
+      tries.push(
+        (
+          await h.app.inject({
+            method: 'POST',
+            url: '/api/auth/sign-in/email',
+            remoteAddress: '10.9.9.2',
+            headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
+            payload: { email: 'nobody@example.test', password: 'wrong-password-123' },
+          })
+        ).statusCode,
+      );
+    expect(tries.filter((s) => s === 429).length).toBeGreaterThan(0);
+  });
   it('requires email verification before a session exists', async () => {
     const headers = { origin: 'http://localhost:3000', 'content-type': 'application/json' };
     const email = `unverified-${Date.now()}@example.test`;
@@ -98,6 +126,7 @@ describe('profile defaults (F08)', () => {
           preferences: {
             maxWalkMinPerDay: 45,
             maxContinuousSittingMin: 120,
+            restMinPerDay: 75,
             avoidOvernight: ['bus'],
           },
         })
@@ -119,8 +148,23 @@ describe('profile defaults (F08)', () => {
       name: 'Pia',
       maxWalkMinPerDay: 45,
       maxContinuousSittingMin: 120,
+      restMinPerDay: 75,
       avoidOvernight: ['bus'],
     });
+    // Generated itineraries keep the planner's daily free time as a rest stop.
+    const gen = (
+      await p.post('/api/v1/itineraries/generate', {
+        destinationId: 'rishikesh',
+        startDate: '2027-03-05',
+        days: 2,
+        styles: ['balanced'],
+      })
+    ).body;
+    const rests = gen.alternatives[0].plan.events.filter(
+      (e: { kind: string }) => e.kind === 'rest',
+    );
+    expect(rests.length).toBeGreaterThan(0);
+    expect(rests.every((e: { durationMin: number }) => e.durationMin === 75)).toBe(true);
     // Joining someone else's trip carries the same defaults onto the new traveler.
     const host = await user(h, 'Host');
     const t = (await as(h, host).post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' }))
@@ -237,6 +281,177 @@ describe('optional intake model (F01)', () => {
     h.setAi(null);
   });
 });
+describe('itinerary generation (F01)', () => {
+  it('turns the group comparison into validated alternatives a member can save', async () => {
+    const res = await as(h, null).post('/api/v1/itineraries/generate', {
+      destinationId: 'rishikesh',
+      group: true,
+    });
+    expect(res.status).toBe(200);
+    const alts = res.body.alternatives as {
+      style: string;
+      metrics: { hardIssues: number; stops: number };
+      plan: {
+        travelers: unknown[];
+        events: { id: string; fixedStart?: string }[];
+        charges: { amount: unknown; provenance: { label: string } }[];
+      };
+    }[];
+    expect(alts.map((a) => a.style)).toEqual(['balanced', 'relaxed', 'packed', 'budget']);
+    expect(alts[0]!.plan.travelers).toHaveLength(5);
+    // Every friend's chosen journey is a fixed arrival and departure in the plan.
+    expect(alts[0]!.plan.events.filter((e) => e.id.startsWith('arrive-'))).toHaveLength(5);
+    expect(alts[0]!.plan.events.filter((e) => e.id.startsWith('depart-'))).toHaveLength(5);
+    // Only journey fares carry amounts, and they stay labelled estimates.
+    for (const ch of alts[0]!.plan.charges)
+      if (ch.amount !== null) expect(ch.provenance.label).toBe('estimated');
+    for (const a of alts) expect(a.metrics.hardIssues).toBe(0);
+
+    const u = as(h, await user(h, 'Planner'));
+    const saved = await u.post('/api/v1/trips', { source: 'document', document: alts[1]!.plan });
+    expect(saved.status).toBe(201);
+    const head = await u.get(`/api/v1/trips/${saved.body.tripId}/branches/${saved.body.branchId}`);
+    expect(head.body.document.events.length).toBe(alts[1]!.plan.events.length);
+  });
+
+  it('plans a solo trip from a date and explains unsupported places', async () => {
+    const solo = await as(h, null).post('/api/v1/itineraries/generate', {
+      destinationId: 'jaipur',
+      startDate: '2027-01-08',
+      days: 2,
+      interests: ['culture'],
+      styles: ['balanced', 'budget'],
+    });
+    expect(solo.status).toBe(200);
+    expect(solo.body.alternatives).toHaveLength(2);
+    expect(solo.body.alternatives[0].metrics.stops).toBeGreaterThan(3);
+    const missing = await as(h, null).post('/api/v1/itineraries/generate', {
+      destinationId: 'atlantis',
+      startDate: '2027-01-08',
+    });
+    expect(missing.status).toBe(404);
+    expect(missing.body.error.message).toMatch(/Covered: /);
+  });
+});
+describe('conversational edits (F01)', () => {
+  it('previews an instruction as commands and a diff, then applies it as a normal revision', async () => {
+    const u = as(h, await user(h, 'Editor'));
+    const t = (await u.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const url = `/api/v1/trips/${t.tripId}/branches/${t.branchId}`;
+    const pv = await u.post(`${url}/edits/preview`, {
+      instruction: 'add 2 hours to Hawa Mahal and skip the rooftop cafe',
+      baseRevision: 1,
+    });
+    expect(pv.status).toBe(200);
+    expect(pv.body.understood).toHaveLength(2);
+    expect(pv.body.changes.length).toBeGreaterThan(0);
+    // Previewing writes nothing.
+    expect((await u.get(url)).body.revision.number).toBe(1);
+    const commit = await u.post(`${url}/revisions`, {
+      baseRevision: pv.body.baseRevision,
+      message: 'Edit: add 2 hours to Hawa Mahal and skip the rooftop cafe',
+      commands: pv.body.commands,
+    });
+    expect(commit.status).toBe(201);
+    const head = (await u.get(url)).body;
+    expect(head.document.events.some((e: { id: string }) => e.id === 'rooftop-cafe')).toBe(false);
+    // A preview against an old revision is refused with a recovery hint.
+    const stale = await u.post(`${url}/edits/preview`, {
+      instruction: 'skip lunch',
+      baseRevision: 1,
+    });
+    expect(stale.body.error.code).toBe('stale_revision');
+  });
+});
+/** A minimal one-page PDF with a real text layer (Helvetica), built byte-exactly for tests. */
+function makePdf(lines: string[]): Buffer {
+  const esc = (s: string) => s.replace(/[\\()]/g, (m) => `\\${m}`);
+  const stream = `BT /F1 12 Tf 50 750 Td 16 TL ${lines.map((l) => `(${esc(l)}) '`).join(' ')} ET`;
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objs.forEach((o, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+describe('booking imports (F01)', () => {
+  it('reads a PDF confirmation in an isolated worker and proposes fields to confirm', async () => {
+    const u = await user(h, 'Pdf');
+    const api = as(h, u);
+    const t = (await api.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const pdf = makePdf([
+      'IRCTC Electronic Reservation Slip',
+      'PNR: 8401273395   Train 12916 Ashram Express',
+      'Journey date: 14 Feb 2027   Dep 15:50   Journey time 5h 10m',
+      '2 Passengers   Total fare Rs. 1,640.00',
+    ]);
+    const intent = await api.post(`/api/v1/trips/${t.tripId}/uploads/intent`, {
+      mime: 'application/pdf',
+      bytes: pdf.length,
+      purpose: 'booking',
+    });
+    expect(intent.status).toBe(201);
+    const put = await h.app.inject({
+      method: 'PUT',
+      url: `/api/v1/uploads/${intent.body.uploadId}/content`,
+      headers: { cookie: u.cookie, 'content-type': 'application/pdf' },
+      remoteAddress: u.ip,
+      payload: pdf,
+    });
+    expect(put.statusCode).toBe(200);
+    const confirm = await api.post(`/api/v1/uploads/${intent.body.uploadId}/confirm`, {});
+    const fields = Object.fromEntries(
+      confirm.body.extracted.fields.map((f: { field: string; value: string }) => [
+        f.field,
+        f.value,
+      ]),
+    );
+    expect(fields).toMatchObject({
+      bookingReference: '8401273395',
+      departureTime: '15:50',
+      passengers: '2',
+      amount: '1640.00',
+      mode: 'train',
+      durationMin: '310',
+    });
+    // A file that claims to be a PDF but is not is discarded.
+    const fake = Buffer.from('not a pdf at all');
+    const i2 = await api.post(`/api/v1/trips/${t.tripId}/uploads/intent`, {
+      mime: 'application/pdf',
+      bytes: fake.length,
+      purpose: 'booking',
+    });
+    await h.app.inject({
+      method: 'PUT',
+      url: `/api/v1/uploads/${i2.body.uploadId}/content`,
+      headers: { cookie: u.cookie, 'content-type': 'application/pdf' },
+      remoteAddress: u.ip,
+      payload: fake,
+    });
+    const bad = await api.post(`/api/v1/uploads/${i2.body.uploadId}/confirm`, {});
+    expect(bad.status).toBe(400);
+
+    // Shared links: restricted social networks are not contacted; private targets are refused.
+    const insta = await api.post(`/api/v1/trips/${t.tripId}/imports/url`, {
+      url: 'https://www.instagram.com/p/abc123/',
+    });
+    expect(insta.body.restricted).toBe(true);
+    for (const url of ['http://127.0.0.1:4000/api/v1/health/ready', 'http://169.254.169.254/'])
+      expect((await api.post(`/api/v1/trips/${t.tripId}/imports/url`, { url })).status).toBe(400);
+  });
+});
 describe('revisions, stale writes and idempotency (stage 8)', () => {
   it('commits, rejects stale writes with a recovery hint, replays idempotently and restores', async () => {
     const u = await user(h, 'Editor');
@@ -297,6 +512,85 @@ describe('revisions, stale writes and idempotency (stage 8)', () => {
 });
 
 describe('collaboration, roles and privacy (F04)', () => {
+  it('blocks budget probing, private-place takeover and reversible hashes', async () => {
+    const owner = await user(h, 'Prober Owner');
+    const editor = await user(h, 'Prober');
+    const o = as(h, owner);
+    const e = as(h, editor);
+    const t = (await o.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const T = `/api/v1/trips/${t.tripId}`;
+    const inv = await o.post(`${T}/invites`, { role: 'editor' });
+    const joined = (await e.post('/api/v1/invites/accept', { token: inv.body.token })).body;
+    // A tiny private ceiling so the owner's budget issue exists in every evaluation.
+    await o.put(`${T}/me/private`, { budgetMinor: 100 });
+    const b = `${T}/branches/${t.branchId}`;
+    const head = (await e.get(b)).body;
+    const ownerTraveler = (await o.get(b)).body.me.travelerId as string;
+
+    // The invitee got their own private starting point, not someone else's home.
+    const mine = head.document.travelers.find((x: { id: string }) => x.id === joined.travelerId);
+    expect(mine.originPlaceId).toBe(`origin-${joined.travelerId}`);
+    expect(
+      head.document.places.find((p: { id: string }) => p.id === mine.originPlaceId).private,
+    ).toBe(true);
+
+    // No reversible input hash, and redacted issues carry positional ids only.
+    expect(head.evaluation.inputHash).toBeUndefined();
+    const red = head.evaluation.issues.filter((i: { private?: boolean }) => i.private);
+    expect(red.length).toBeGreaterThan(0);
+    for (const i of red) expect(i.id).toMatch(/:redacted$/);
+
+    // Cutting another traveler's budget in a what-if is refused; your own or the group's is fine.
+    const probe = (participantId?: string) =>
+      e.post(`${b}/scenarios/preview`, {
+        baseRevision: head.revision.number,
+        scenario: [
+          {
+            type: 'budget.reduce',
+            amountMinor: 12_345,
+            ...(participantId ? { participantId } : {}),
+          },
+        ],
+        locks: [],
+      });
+    expect((await probe(ownerTraveler)).status).toBe(403);
+    expect((await probe(joined.travelerId)).status).toBe(200);
+    expect((await probe()).status).toBe(200);
+
+    // Someone else's private place cannot be edited, made public or adopted as your origin.
+    const commit = (commands: unknown[]) =>
+      e.post(`${b}/revisions`, { baseRevision: head.revision.number, commands });
+    expect(
+      (
+        await commit([
+          { type: 'place.update', placeId: 'origin-jaipur', patch: { private: false } },
+        ])
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await commit([
+          {
+            type: 'traveler.update',
+            travelerId: joined.travelerId,
+            patch: { originPlaceId: 'origin-jaipur' },
+          },
+        ])
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await commit([
+          {
+            type: 'place.update',
+            placeId: mine.originPlaceId,
+            patch: { name: 'Near Sindhi Camp' },
+          },
+        ])
+      ).status,
+    ).toBe(201);
+  });
+
   it('invites, enforces roles, keeps private budgets private and revokes access', async () => {
     const owner = await user(h, 'Owner');
     const editor = await user(h, 'Ed');
@@ -428,6 +722,119 @@ describe('collaboration, roles and privacy (F04)', () => {
     expect(ok.status).toBe(200);
     expect(ok.body.finalized).toBe(true);
   });
+
+  it('applies decision rules: proposals, version-bound branch votes and a named final approver', async () => {
+    const owner = await user(h, 'Decider');
+    const org = await user(h, 'Co-organizer');
+    const ed = await user(h, 'Voter');
+    const o = as(h, owner);
+    const t = (await o.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const T = `/api/v1/trips/${t.tripId}`;
+    for (const [u, role] of [
+      [org, 'organizer'],
+      [ed, 'editor'],
+    ] as const) {
+      const inv = await o.post(`${T}/invites`, { role });
+      expect(
+        (await as(h, u).post('/api/v1/invites/accept', { token: inv.body.token })).status,
+      ).toBe(200);
+    }
+    const info = (await o.get(T)).body;
+    const memberOf = (name: string) =>
+      info.members.find((m: { name: string }) => m.name === name).id as string;
+
+    // Only the owner defines the decision rule and the approver.
+    expect((await as(h, org).patch(T, { decisionRule: 'unanimous' })).status).toBe(403);
+    // Only an owner or organizer can be the final approver.
+    expect((await o.patch(T, { finalApproverMemberId: memberOf('Voter') })).status).toBe(400);
+    expect(
+      (
+        await o.patch(T, {
+          decisionRule: 'majority_then_organizer',
+          finalApproverMemberId: memberOf('Co-organizer'),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await o.get(T)).body.trip.finalApproverMemberId).toBe(memberOf('Co-organizer'));
+
+    // A destination proposal: votes need a real subject of the right kind.
+    const prop = await as(h, ed).post(`${T}/comments`, {
+      body: 'Udaipur instead?',
+      kind: 'destination',
+    });
+    expect(prop.status).toBe(201);
+    expect(
+      (await o.post(`${T}/votes`, { subjectType: 'proposal', subjectId: prop.body.id, value: 1 }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await o.post(`${T}/votes`, {
+          subjectType: 'destination',
+          subjectId: '00000000-0000-4000-8000-000000000000',
+          value: 1,
+        })
+      ).status,
+    ).toBe(404);
+    await o.post(`${T}/votes`, { subjectType: 'destination', subjectId: prop.body.id, value: 1 });
+    await as(h, ed).post(`${T}/votes`, {
+      subjectType: 'destination',
+      subjectId: prop.body.id,
+      value: -1,
+    });
+    const tally = (await o.get(`${T}/votes`)).body;
+    expect(tally.eligibleVoters).toBe(3);
+    const d = tally.items.find((x: { subjectId: string }) => x.subjectId === prop.body.id);
+    expect(d).toMatchObject({ up: 1, down: 1, pending: 1 });
+    const comments = (await o.get(`${T}/comments`)).body.items;
+    expect(comments.find((c: { id: string }) => c.id === prop.body.id).kind).toBe('destination');
+
+    // Branch votes bind to the revision reviewed and go stale after a change.
+    const b = `${T}/branches/${t.branchId}`;
+    const rev1 = (await o.get(b)).body.revision;
+    await as(h, ed).post(`${T}/votes`, {
+      subjectType: 'branch',
+      subjectId: t.branchId,
+      revisionId: rev1.id,
+      value: 1,
+    });
+    await o.post(`${b}/revisions`, {
+      baseRevision: rev1.number,
+      commands: [{ type: 'event.update', eventId: 'lunch', patch: { durationMin: 55 } }],
+    });
+    const after = (await o.get(`${T}/votes`)).body.items.find(
+      (x: { subjectId: string }) => x.subjectId === t.branchId,
+    );
+    expect(after).toMatchObject({ up: 0, stale: 1, pending: 3 });
+    expect(
+      (
+        await as(h, ed).post(`${T}/votes`, {
+          subjectType: 'branch',
+          subjectId: t.branchId,
+          revisionId: rev1.id,
+          value: 1,
+        })
+      ).status,
+    ).toBe(409);
+
+    // Nobody but the owner can demote the named approver to get around them.
+    const approverMember = memberOf('Co-organizer');
+    expect(
+      (await as(h, ed).patch(`${T}/members/${approverMember}`, { role: 'editor' })).status,
+    ).toBe(403);
+    // The owner is not the named approver, so only the co-organizer can finalise.
+    const rev2 = (await o.get(b)).body.revision;
+    for (const u of [owner, ed])
+      await as(h, u).post(`${T}/approvals`, { branchId: t.branchId, revisionId: rev2.id });
+    const denied = await o.post(`${T}/finalize`, { branchId: t.branchId, revisionId: rev2.id });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.message).toMatch(/Co-organizer is this trip's final approver/);
+    const ok = await as(h, org).post(`${T}/finalize`, {
+      branchId: t.branchId,
+      revisionId: rev2.id,
+    });
+    expect(ok.status).toBe(200);
+  });
 });
 
 describe('what-if and repair over the API (F03)', () => {
@@ -469,6 +876,66 @@ describe('what-if and repair over the API (F03)', () => {
   });
 });
 
+describe('optional repair solver (F03)', () => {
+  it('asks the solver only for large searches and adopts nothing the engine does not confirm', async () => {
+    const u = as(h, await user(h, 'Solver'));
+    const { JAIPUR_PLAN } = await import('@roamtwice/fixtures');
+    // Fourteen levers: past the exhaustive limit, so the engine searches by size.
+    const extra = [
+      'sat-lunch',
+      'sat-amber',
+      'sat-sunset',
+      'sat-dinner',
+      'hawa-mahal',
+      'lunch',
+    ].flatMap((id) =>
+      [5, 10].map((m) => ({
+        id: `shorten-${id}-${m}`,
+        kind: 'event.shorten',
+        eventId: id,
+        minutes: m,
+        label: `Shorten ${id} by ${m} min`,
+      })),
+    );
+    const doc = { ...JAIPUR_PLAN, levers: [...JAIPUR_PLAN.levers, ...extra] };
+    const t = (await u.post('/api/v1/trips', { source: 'document', document: doc })).body;
+    const url = `/api/v1/trips/${t.tripId}/branches/${t.branchId}/scenarios/preview`;
+    const body = {
+      baseRevision: 1,
+      scenario: [{ type: 'day.delay', dayId: 'sunday', minutes: 90 }],
+      locks: [],
+    };
+    const seen: string[] = [];
+    h.setOptimizer({
+      solve: async (p) => {
+        seen.push(JSON.stringify(p));
+        return { status: 'optimal', lever_ids: ['skip-cafe'], wall_ms: 3 };
+      },
+    });
+    const a = await u.post(url, body);
+    expect(a.body.exhaustive).toBe(false);
+    expect(a.body.best.leverIds).toEqual(['skip-cafe']);
+    expect(a.body.solver).toEqual({
+      used: true,
+      adopted: false,
+      reason: 'engine search already found an equal or better repair',
+    });
+    expect(seen[0]).not.toContain('guest-');
+    expect(JSON.parse(seen[0]!).levers).toHaveLength(16);
+
+    h.setOptimizer({
+      solve: async () => ({ status: 'optimal', lever_ids: ['invented'], wall_ms: 1 }),
+    });
+    expect((await u.post(url, body)).body.solver.reason).toMatch(/unknown or locked/);
+
+    h.setOptimizer({ solve: async () => Promise.reject(new Error('down')) });
+    const down = await u.post(url, body);
+    expect(down.status).toBe(200);
+    expect(down.body.solver.used).toBe(false);
+    expect(down.body.best.leverIds).toEqual(['skip-cafe']);
+    h.setOptimizer(null);
+  });
+});
 describe('expenses and offline sync (F10)', () => {
   it('records each client command once across repeated reconnects and conserves balances', async () => {
     const u = await user(h, 'Payer');
@@ -601,6 +1068,37 @@ describe('public sharing and forks (F11)', () => {
     expect(forked.document.charges.every((c: { status: string }) => c.status === 'estimate')).toBe(
       true,
     );
+    // Forking onto new dates moves every day by the same offset and reports it.
+    const first = forked.document.days[0].date as string;
+    const later = new Date(Date.parse(`${first}T00:00:00Z`) + 10 * 864e5)
+      .toISOString()
+      .slice(0, 10);
+    const moved = await as(h, stranger).post(`/api/v1/public/plans/${pub.body.slug}/fork`, {
+      startDate: later,
+    });
+    expect(moved.status).toBe(201);
+    expect(moved.body.dates).toMatchObject({ from: later, shiftDays: 10 });
+    const movedDoc = (
+      await as(h, stranger).get(
+        `/api/v1/trips/${moved.body.tripId}/branches/${moved.body.branchId}`,
+      )
+    ).body.document;
+    expect(
+      movedDoc.days.map((d: { date: string }, i: number) =>
+        Math.round(
+          (Date.parse(`${d.date}T00:00:00Z`) -
+            Date.parse(`${forked.document.days[i].date}T00:00:00Z`)) /
+            864e5,
+        ),
+      ),
+    ).toEqual(forked.document.days.map(() => 10));
+    expect(
+      (
+        await as(h, stranger).post(`/api/v1/public/plans/${pub.body.slug}/fork`, {
+          startDate: '2027-02-30',
+        })
+      ).status,
+    ).toBe(422);
     expect((await o.del(`/api/v1/publications/${pub.body.id}`)).status).toBe(200);
     expect((await as(h, null).get(`/api/v1/public/plans/${pub.body.slug}`)).status).toBe(410);
     expect((await as(h, stranger).post(`/api/v1/public/plans/${pub.body.slug}/fork`)).status).toBe(

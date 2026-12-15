@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, Copy, Map, Plus, Users, Play } from 'lucide-react';
+import { Archive, Copy, Map, Plus, Users, Play, Trash2 } from 'lucide-react';
 import { AppShell, Field, inputClass, PageTitle } from '@/components/AppShell';
 import { Badge, Button, Card, EmptyState, ErrorNote, Spinner } from '@/components/ui/primitives';
 import { toast } from '@/components/ui/Toast';
@@ -293,6 +293,7 @@ function Dashboard() {
                             {t.status === 'archived' ? 'Restore' : 'Archive'}
                           </Button>
                         )}
+                        {t.role === 'owner' && <DeleteTrip id={t.id} title={t.title} />}
                       </div>
                     </Card>
                   </li>
@@ -313,5 +314,66 @@ export default function DashboardPage() {
         <Dashboard />
       </Suspense>
     </AppShell>
+  );
+}
+
+/** Owner-only permanent deletion, confirmed by typing the trip title (the API checks it too). */
+function DeleteTrip({ id, title }: { id: string; title: string }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState('');
+  const del = useMutation({
+    mutationFn: () =>
+      api(`/api/v1/trips/${id}`, { method: 'DELETE', json: { confirmTitle: typed } }),
+    onSuccess: () => {
+      toast(`Deleted “${title}”. Private details and shared links for it are gone.`, 'ok');
+      void qc.invalidateQueries({ queryKey: ['trips'] });
+    },
+    onError: (e: Error) => toast(e.message, 'risk'),
+  });
+  if (!open)
+    return (
+      <Button
+        size="sm"
+        variant="ghost"
+        icon={<Trash2 className="size-4" />}
+        aria-label={`Delete ${title}`}
+        onClick={() => setOpen(true)}
+      >
+        Delete
+      </Button>
+    );
+  return (
+    <form
+      className="mt-1 w-full space-y-2 rounded-2xl border border-risk/40 p-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (typed === title) del.mutate();
+      }}
+    >
+      <label className="block text-xs text-ink-300">
+        Type <strong className="text-white">{title}</strong> to delete it for everyone
+        <input
+          className="mt-1 h-10 w-full rounded-xl border border-white/10 bg-ink-800 px-3 text-sm"
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          autoFocus
+        />
+      </label>
+      <div className="flex gap-2">
+        <Button
+          type="submit"
+          size="sm"
+          variant="danger"
+          busy={del.isPending}
+          disabled={typed !== title}
+        >
+          Delete forever
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+    </form>
   );
 }

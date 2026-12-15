@@ -8,6 +8,7 @@ import {
   type RepairCandidate,
   type RepairOutcome,
 } from '@roamtwice/domain';
+import { privateInputsFor } from './privacy';
 
 /**
  * View models of engine output. These are the only shapes that leave the server; private
@@ -17,7 +18,8 @@ export function resultView(r: EngineResult, viewerTravelerId: string | null, pri
   const own = viewerTravelerId ? priv?.budgets[viewerTravelerId] : undefined;
   return {
     engineVersion: r.engineVersion,
-    inputHash: r.inputHash,
+    // inputHash is not sent: it covers private budgets, and an unkeyed hash of a small number
+    // can be reversed by trying every value.
     feasible: r.feasible,
     complete: r.complete,
     participants: r.participants,
@@ -49,7 +51,10 @@ export function evaluateFor(
   viewerTravelerId: string | null,
   opts: Parameters<typeof evaluate>[2] = {},
 ) {
-  return resultView(evaluate(doc, priv, opts), viewerTravelerId, priv);
+  // Freshness is checked against the current hour, so a value that expires shows up as stale.
+  const asOf = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  const applied = privateInputsFor(priv, viewerTravelerId);
+  return resultView(evaluate(doc, applied, { asOf, ...opts }), viewerTravelerId, priv);
 }
 
 function candidateView(
@@ -78,6 +83,7 @@ export function repairView(outcome: RepairOutcome, viewer: string | null, priv: 
     policyVersion: outcome.policyVersion,
     evaluated: outcome.evaluated,
     exhaustive: outcome.exhaustive,
+    searchedBy: outcome.solver ?? 'engine',
     disrupted: resultView(outcome.disrupted, viewer, priv),
     best: candidateView(outcome, outcome.best, viewer, priv),
     alternative: candidateView(outcome, outcome.alternative, viewer, priv),

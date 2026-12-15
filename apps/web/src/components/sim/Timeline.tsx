@@ -15,12 +15,21 @@ interface Props {
   onSelect: (eventId: string) => void;
   /** Range shown; defaults to the trip span. */
   focusDayId?: string | null;
+  /** Other members' timeline cursors (their playhead and selected stop). */
+  peers?: readonly {
+    id: string;
+    name: string;
+    color: string;
+    t?: number;
+    selection?: string | null;
+  }[];
 }
 
 const KIND_COLOR: Record<string, string> = {
   transit: 'bg-sky/70',
   transfer: 'bg-sky/70',
-  activity: 'bg-ember/85',
+  // Violet, not ember: warm reds are reserved for conflicts so a missed train stands out.
+  activity: 'bg-violet/85',
   meal: 'bg-saffron/85',
   meet: 'bg-mint/85',
   checkin: 'bg-mint/70',
@@ -42,6 +51,7 @@ export function Timeline({
   riskEventIds,
   onSelect,
   focusDayId,
+  peers = [],
 }: Props) {
   const head = useRef<HTMLDivElement>(null);
   const scrub = useRef<HTMLDivElement>(null);
@@ -140,7 +150,7 @@ export function Timeline({
         {ticks.map((t) => (
           <span
             key={t}
-            className="absolute top-0 h-full border-l border-white/10 pl-1 font-mono text-[10px] leading-7 text-ink-400"
+            className="absolute top-0 h-full border-l border-white/10 pl-1 font-mono text-[11px] leading-7 text-ink-300"
             style={{ left: `${pct(t)}%` }}
           >
             {fmtClock(t, plan.zone)}
@@ -162,9 +172,9 @@ export function Timeline({
       </div>
       <div className="relative mt-1 space-y-1">
         {lanes.map((tr) => (
-          <div key={tr.id} className="relative h-6">
+          <div key={tr.id} className="relative h-7">
             <span
-              className="absolute -left-0 top-0 z-10 flex h-6 items-center gap-1 rounded-r-md bg-ink-950/70 pr-1.5 text-[11px] font-semibold"
+              className="absolute -left-0 top-0 z-10 flex h-7 items-center gap-1 rounded-r-md bg-ink-950/70 pr-1.5 text-xs font-semibold"
               style={{ color: tr.color }}
             >
               <span className="size-2 rounded-full" style={{ background: tr.color }} aria-hidden />
@@ -176,21 +186,24 @@ export function Timeline({
                 const left = Math.max(0, pct(e.start));
                 const width = Math.max(0.35, pct(Math.max(e.end, e.start + 60e3)) - left);
                 const isRisk = risk.has(e.id) || e.status === 'missed' || e.status === 'closed';
+                const watcher = peers.find((x) => x.selection === e.id);
                 return (
                   <button
                     key={e.id}
                     type="button"
                     title={`${e.title} · ${fmtClock(e.start, plan.zone)}–${fmtClock(e.end, plan.zone)}`}
-                    aria-label={`${tr.name}: ${e.title}, ${fmtClock(e.start, plan.zone)} to ${fmtClock(e.end, plan.zone)}${isRisk ? ', at risk' : ''}`}
+                    aria-label={`${tr.name}: ${e.title}, ${fmtClock(e.start, plan.zone)} to ${fmtClock(e.end, plan.zone)}${isRisk ? ', at risk' : ''}${watcher ? `, ${watcher.name} is looking at this` : ''}`}
                     onClick={() => {
                       onSelect(e.id);
                       clock.getState().seek(e.start);
                     }}
                     className={clsx(
-                      'shift absolute top-0.5 h-5 overflow-hidden rounded-md text-left text-[10px] font-semibold text-ink-950',
+                      'shift absolute top-0.5 h-6 overflow-hidden rounded-md text-left text-[11px] font-semibold text-ink-950',
                       KIND_COLOR[e.kind] ?? 'bg-white/60',
                       e.id === selectedEventId && 'ring-2 ring-white',
-                      isRisk && 'pulse-risk !bg-risk text-white',
+                      // Not colour alone: risk blocks are hatched and start with a warning mark.
+                      isRisk &&
+                        'pulse-risk !bg-risk text-white bg-[repeating-linear-gradient(135deg,rgba(255,255,255,.22)_0_3px,transparent_3px_7px)]',
                       e.uncertain &&
                         'bg-[repeating-linear-gradient(45deg,rgba(255,255,255,.35)_0_4px,transparent_4px_8px)]',
                     )}
@@ -198,9 +211,15 @@ export function Timeline({
                       left: 0,
                       width: `${width}%`,
                       transform: `translateX(${(left / Math.max(width, 0.0001)) * 100}%)`,
+                      ...(watcher && e.id !== selectedEventId
+                        ? { boxShadow: `0 0 0 2px ${watcher.color}` }
+                        : {}),
                     }}
                   >
-                    <span className="truncate px-1">{width > 4 ? e.title : ''}</span>
+                    <span className="truncate px-1">
+                      {isRisk && <span aria-hidden>! </span>}
+                      {width > 4 ? e.title : ''}
+                    </span>
                   </button>
                 );
               })}
@@ -218,7 +237,7 @@ export function Timeline({
                     key={`buf-${e.id}`}
                     aria-hidden
                     className={clsx(
-                      'shift absolute top-1.5 h-3 rounded-sm border border-dashed',
+                      'shift absolute top-2 h-3 rounded-sm border border-dashed',
                       ok ? 'border-mint/80 bg-mint/15' : 'border-risk bg-risk/25',
                     )}
                     style={{
@@ -231,6 +250,27 @@ export function Timeline({
               })}
           </div>
         ))}
+        {peers
+          .filter((x) => x.t !== undefined && x.t >= start && x.t <= end)
+          .map((x) => (
+            <div
+              key={x.id}
+              className="peer-head pointer-events-none absolute -top-8 bottom-0 left-0 w-px"
+              style={{
+                background: x.color,
+                transform: `translateX(${pct(x.t!)}cqw)`,
+                opacity: 0.85,
+              }}
+              aria-hidden
+            >
+              <span
+                className="absolute -top-1 left-1 whitespace-nowrap rounded px-1 text-[10px] font-bold text-ink-950"
+                style={{ background: x.color }}
+              >
+                {x.name.split(' ')[0]}
+              </span>
+            </div>
+          ))}
         <div
           ref={head}
           className="pointer-events-none absolute -top-8 bottom-0 left-0 w-0.5 bg-saffron shadow-[0_0_12px_rgba(255,193,69,0.9)]"

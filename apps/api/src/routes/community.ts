@@ -1,13 +1,14 @@
 import type { FastifyInstance } from 'fastify';
-import { errors, PublishSchema, ReportSchema } from '@roamtwice/contracts';
+import { errors, ForkSchema, PublishSchema, ReportSchema } from '@roamtwice/contracts';
 import type { Prisma } from '@roamtwice/db';
 import { evaluate, type PlanDocument } from '@roamtwice/domain';
 import { randomToken } from '../lib/crypto';
-import { currentUser, requireUser, type AppDeps } from '../context';
+import { currentUser, requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { sanitizeForPublic } from '../services/privacy';
 import { createTrip } from '../services/trips';
+import { isModerator } from '../lib/moderation';
 
 function seasonOf(date: string | undefined): string {
   const m = date ? Number(date.slice(5, 7)) : 0;
@@ -47,12 +48,6 @@ export function publicSnapshot(
 
 export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () => void) {
   const { db } = deps;
-  const moderators = new Set(
-    (process.env.MODERATOR_EMAILS ?? '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
-  );
 
   app.post('/api/v1/trips/:tripId/publications/preview', async (req) => {
     const user = await requireUser(deps, req);
@@ -78,7 +73,7 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.post(
     '/api/v1/trips/:tripId/publications',
-    { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 10, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };
@@ -236,19 +231,33 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.post(
     '/api/v1/public/plans/:slug/fork',
-    { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 10, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { slug } = req.params as { slug: string };
       const pub = await db.publication.findFirst({ where: { slug, ...live() } });
       if (!pub) throw errors.gone('This shared plan is no longer available');
       const snap = pub.snapshot as unknown as PlanDocument;
+      const body = parse(ForkSchema, req.body ?? {});
+      // Move the plan to the forker's dates: every day keeps its position, weekday rules and
+      // opening hours are then re-evaluated on the new dates by the engine.
+      const first = snap.days[0]?.date;
+      const shift =
+        body.startDate && first
+          ? Math.round(
+              (Date.parse(`${body.startDate}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) /
+                864e5,
+            )
+          : 0;
+      const moved = (d: string) =>
+        new Date(Date.parse(`${d}T00:00:00Z`) + shift * 864e5).toISOString().slice(0, 10);
       // A fork is a new private plan: new traveler inputs, every fact downgraded until re-checked.
       const doc: PlanDocument = {
         ...snap,
         id: `plan-${randomToken(6)}`,
         title: `${pub.title} (forked)`,
         sample: false,
+        days: snap.days.map((d) => ({ ...d, date: moved(d.date) })),
         travelers: [
           {
             id: 't-me',
@@ -274,8 +283,15 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
         forkedFromPubId: pub.id,
         ownerTravelerId: 't-me',
       });
+      const result = evaluate(doc, { budgets: {} });
       return reply.status(201).send({
         ...created,
+        dates: {
+          from: doc.days[0]?.date ?? null,
+          to: doc.days.at(-1)?.date ?? null,
+          shiftDays: shift,
+        },
+        issues: result.issues.length,
         recheck: ['Dates', 'Prices', 'Opening hours', 'Your origin and budget'],
       });
     },
@@ -304,7 +320,7 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.post(
     '/api/v1/public/plans/:slug/report',
-    { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 10, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { slug } = req.params as { slug: string };
@@ -325,10 +341,12 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.get('/api/v1/moderation/reports', async (req) => {
     const user = await requireUser(deps, req);
-    if (!moderators.has(user.email.toLowerCase())) throw errors.notFound();
+    if (!isModerator(user.email)) throw errors.notFound();
     const rows = await db.report.findMany({
       where: { status: 'open' },
-      include: { publication: { select: { slug: true, title: true, status: true } } },
+      include: {
+        publication: { select: { slug: true, title: true, status: true, createdAt: true } },
+      },
       orderBy: { createdAt: 'asc' },
       take: 100,
     });
@@ -337,11 +355,13 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.post('/api/v1/moderation/reports/:reportId', async (req) => {
     const user = await requireUser(deps, req);
-    if (!moderators.has(user.email.toLowerCase())) throw errors.notFound();
+    if (!isModerator(user.email)) throw errors.notFound();
     const { reportId } = req.params as { reportId: string };
     const { action } = (req.body ?? {}) as { action?: 'hide' | 'dismiss' };
     const rep = await db.report.findUnique({ where: { id: reportId } });
-    if (!rep || !action) throw errors.badRequest();
+    if (!rep || (action !== 'hide' && action !== 'dismiss'))
+      throw errors.badRequest('Choose hide or dismiss');
+    if (rep.status !== 'open') return { done: true, alreadyResolved: true };
     await db.$transaction([
       db.report.update({
         where: { id: reportId },

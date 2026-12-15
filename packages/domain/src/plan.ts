@@ -64,6 +64,8 @@ export interface Place {
   readonly outdoor?: boolean;
   /** Private places (homes) are never included in shared or public payloads. */
   readonly private?: boolean;
+  /** The traveler a private place belongs to; only they see it exactly or may change it. */
+  readonly ownerTravelerId?: string;
   readonly provenance: Provenance;
 }
 
@@ -85,6 +87,8 @@ export interface Traveler {
   readonly maxContinuousSittingMin?: number;
   /** Comfortable walking minutes per day (F08). */
   readonly maxWalkMinPerDay?: number;
+  /** Free time wanted each day, as rest stops or gaps between stops (F08). */
+  readonly restMinPerDay?: number;
 }
 
 export interface Day {
@@ -222,6 +226,13 @@ export type Perturbation =
     }
   | { readonly type: 'charge.unavailable'; readonly chargeId: string }
   | { readonly type: 'charge.increase'; readonly chargeId: string; readonly pct: number }
-  | { readonly type: 'transport.missed'; readonly eventId: string };
+  | { readonly type: 'transport.missed'; readonly eventId: string }
+  /** What-if: insert an extra experience right after an existing stop (pushes later stops). */
+  | {
+      readonly type: 'experience.add';
+      readonly afterEventId: string;
+      readonly title: string;
+      readonly durationMin: number;
+    };
 
 export type PerturbationType = Perturbation['type'];

@@ -56,6 +56,7 @@ export function blankDocument(input: {
         lngLat: [77.209, 28.6139],
         zone: input.zone,
         private: true,
+        ownerTravelerId: travelerId,
         provenance: { label: 'user_supplied', source: 'Default origin; edit in Trip Studio' },
       },
     ],
@@ -102,12 +103,14 @@ export function travelerPrefs(p: unknown): Partial<Traveler> {
   const prefs = p as {
     maxWalkMinPerDay?: unknown;
     maxContinuousSittingMin?: unknown;
+    restMinPerDay?: unknown;
     avoidOvernight?: unknown;
   };
   const num = (v: unknown) =>
     typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
   const walk = num(prefs.maxWalkMinPerDay);
   const sit = num(prefs.maxContinuousSittingMin);
+  const rest = num(prefs.restMinPerDay);
   const modes = Array.isArray(prefs.avoidOvernight)
     ? prefs.avoidOvernight.filter((m): m is 'bus' | 'car' | 'train' | 'flight' =>
         ['bus', 'car', 'train', 'flight'].includes(m as string),
@@ -116,6 +119,7 @@ export function travelerPrefs(p: unknown): Partial<Traveler> {
   return {
     ...(walk ? { maxWalkMinPerDay: walk } : {}),
     ...(sit ? { maxContinuousSittingMin: sit } : {}),
+    ...(rest ? { restMinPerDay: rest } : {}),
     ...(modes.length ? { avoidOvernight: modes } : {}),
   };
 }

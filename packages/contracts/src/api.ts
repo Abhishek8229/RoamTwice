@@ -51,6 +51,8 @@ export const TripPatchSchema = z
     title: z.string().min(1).max(120).optional(),
     archived: z.boolean().optional(),
     decisionRule: z.enum(['organizer_final', 'majority_then_organizer', 'unanimous']).optional(),
+    /** Member who makes the final call (must be an owner or organizer); null = any organizer. */
+    finalApproverMemberId: z.string().uuid().nullable().optional(),
   })
   .strict();
 
@@ -108,6 +110,12 @@ export const PerturbationSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('event.close'), eventId: z.string().max(120) }),
   z.object({
+    type: z.literal('experience.add'),
+    afterEventId: z.string().max(120),
+    title: z.string().min(1).max(120),
+    durationMin: z.number().int().min(5).max(720),
+  }),
+  z.object({
     type: z.literal('weather.rain'),
     dayId: z.string().max(120),
     slowdownPct: z.number().int().min(0).max(200).optional(),
@@ -121,7 +129,8 @@ export const PerturbationSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('charge.increase'),
     chargeId: z.string().max(120),
-    pct: z.number().min(0).max(500),
+    // Whole percents: fractional steps gave a paisa-level probe against private ceilings.
+    pct: z.number().int().min(0).max(500),
   }),
   z.object({ type: z.literal('transport.missed'), eventId: z.string().max(120) }),
 ]);
@@ -185,6 +194,8 @@ export const CommentCreateSchema = z.object({
   body: z.string().min(1).max(4000),
   branchId: z.string().uuid().optional(),
   anchorEventId: z.string().max(120).optional(),
+  /** `activity` and `destination` are proposals the group can vote on. */
+  kind: z.enum(['comment', 'activity', 'destination']).default('comment'),
 });
 
 export const ExpenseCreateSchema = z.object({
@@ -308,6 +319,20 @@ export const PublishSchema = z.object({
   interests: z.array(z.string().max(30)).max(8).default([]),
   expiresInDays: z.number().int().min(1).max(365).default(90),
 });
+/** Forking a public plan: optionally move it to your own dates (the first day becomes `startDate`). */
+export const ForkSchema = z
+  .object({
+    startDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .refine((d) => {
+        const t = Date.parse(`${d}T00:00:00Z`);
+        return !Number.isNaN(t) && new Date(t).toISOString().startsWith(d);
+      }, 'Not a real date')
+      .optional(),
+  })
+  .strict();
+
 export const ReportSchema = z.object({
   reason: z.enum(['spam', 'unsafe', 'privacy', 'copyright', 'other']),
   details: z.string().max(1000).optional(),

@@ -13,7 +13,7 @@ import {
 import type { Prisma } from '@roamtwice/db';
 import type { PlanDocument } from '@roamtwice/domain';
 import { randomUUID } from 'node:crypto';
-import { idempotencyKey, requireUser, type AppDeps } from '../context';
+import { idempotencyKey, requireUser, type AppDeps, accountLimit } from '../context';
 import { atLeast, requireMember } from '../lib/access';
 import { randomToken, sha256 } from '../lib/crypto';
 import { parse } from '../lib/http';
@@ -123,6 +123,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
         currency: trip.currency,
         zone: trip.zone,
         decisionRule: trip.decisionRule,
+        finalApproverMemberId: members.find((x) => x.userId === trip.finalApproverId)?.id ?? null,
         finalBranchId: trip.finalBranchId,
         finalRevisionId: trip.finalRevisionId,
         lastBranchId: trip.lastOpenedBranch,
@@ -160,13 +161,32 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   app.patch('/api/v1/trips/:tripId', async (req) => {
     const user = await requireUser(deps, req);
     const { tripId } = req.params as { tripId: string };
-    await requireMember(db, tripId, user.id, 'organizer');
+    const me = await requireMember(db, tripId, user.id, 'organizer');
     const body = parse(TripPatchSchema, req.body);
+    // F04: decision rules and the final approver are the owner's to define.
+    if (
+      (body.decisionRule !== undefined || body.finalApproverMemberId !== undefined) &&
+      me.role !== 'owner'
+    )
+      throw errors.forbidden('Only the trip owner can change the decision rule or final approver');
+    let finalApproverId: string | null | undefined;
+    if (body.finalApproverMemberId !== undefined) {
+      if (body.finalApproverMemberId === null) finalApproverId = null;
+      else {
+        const target = await db.tripMember.findFirst({
+          where: { id: body.finalApproverMemberId, tripId, removedAt: null },
+        });
+        if (!target || !atLeast(target.role, 'organizer'))
+          throw errors.badRequest('The final approver must be the owner or an organizer');
+        finalApproverId = target.userId;
+      }
+    }
     const trip = await db.trip.update({
       where: { id: tripId },
       data: {
         title: body.title,
         decisionRule: body.decisionRule,
+        finalApproverId,
         ...(body.archived === undefined ? {} : { archivedAt: body.archived ? new Date() : null }),
       },
     });
@@ -214,7 +234,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   // ───────── Guest drafts: preserve a sandbox through sign-in, claimable once.
   app.post(
     '/api/v1/guest-drafts',
-    { config: { rateLimit: { max: 20, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 20, '1 hour') } },
     async (req, reply) => {
       const body = parse(GuestDraftSchema, req.body);
       const doc = validateDocument(body.document);
@@ -283,7 +303,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   // ───────── Invitations (revocable, expiring, bounded use; only token hashes stored)
   app.post(
     '/api/v1/trips/:tripId/invites',
-    { config: { rateLimit: { max: 30, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 30, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };
@@ -348,7 +368,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
 
   app.post(
     '/api/v1/invites/accept',
-    { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
+    { config: { rateLimit: accountLimit(deps, 20, '10 minutes') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const body = parse(InviteAcceptSchema, req.body);
@@ -414,15 +434,33 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
             baseRevision: head.number,
             authorId: user.id,
             message: `${user.name} joined`,
+            // The new traveler gets their own private starting point, never someone else's home.
             commands: [
+              {
+                type: 'place.add',
+                place: {
+                  id: `origin-${result.travelerId}`,
+                  name: 'Starting point (private)',
+                  kind: 'home',
+                  lngLat: (doc.places.find((p) => !p.private) ?? doc.places[0])?.lngLat ?? [
+                    77.21, 28.61,
+                  ],
+                  zone: doc.zone,
+                  private: true,
+                  ownerTravelerId: result.travelerId,
+                  provenance: {
+                    label: 'unknown',
+                    source: 'Set your own origin in your private details',
+                  },
+                },
+              },
               {
                 type: 'traveler.add',
                 traveler: {
                   ...(await profileConstraints(db, user.id)),
                   id: result.travelerId,
                   name: body.name ?? user.name,
-                  originPlaceId:
-                    doc.travelers[0]?.originPlaceId ?? doc.places[0]?.id ?? 'origin-home',
+                  originPlaceId: `origin-${result.travelerId}`,
                   color: colors[doc.travelers.length % colors.length]!,
                 },
               },
@@ -451,6 +489,11 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
       );
     if (body.attendance && target.userId !== user.id)
       throw errors.forbidden('You can only set your own attendance');
+    if (body.role && me.role !== 'owner') {
+      const trip = await db.trip.findUniqueOrThrow({ where: { id: tripId } });
+      if (trip.finalApproverId === target.userId)
+        throw errors.forbidden('Only the owner can change the final approver’s role');
+    }
     const updated = await db.$transaction(async (tx) => {
       const u = await tx.tripMember.update({ where: { id: memberId }, data: body });
       if (body.role)
@@ -478,6 +521,11 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
       throw errors.forbidden('Only organisers can remove members');
     if (target.role === 'owner')
       throw errors.conflict('Transfer ownership before the owner leaves');
+    if (!leaving && me.role !== 'owner') {
+      const trip = await db.trip.findUniqueOrThrow({ where: { id: tripId } });
+      if (trip.finalApproverId === target.userId)
+        throw errors.forbidden('Only the owner can remove the final approver');
+    }
     await db.$transaction(async (tx) => {
       await tx.tripMember.update({ where: { id: memberId }, data: { removedAt: new Date() } });
       await tx.privateInput.deleteMany({ where: { tripId, userId: target.userId } });

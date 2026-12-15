@@ -1,0 +1,28 @@
+# Local Prometheus for RoamTwice (docker compose --profile observability up -d).
+# UI: http://localhost:29090 (PROMETHEUS_PORT). The API and worker run on the host (`pnpm dev` or
+# `pnpm --filter ... start`), so targets use host.docker.internal (mapped in docker-compose.yml).
+#
+# What the code exposes:
+#   - API (apps/api, API_PORT 4000): GET /api/v1/metrics, Prometheus text format from prom-client
+#     (apps/api/src/lib/metrics.ts, apps/api/src/routes/health.ts). It answers 404 unless the request
+#     carries `Authorization: Bearer <METRICS_TOKEN>`; with METRICS_TOKEN unset the endpoint is off.
+#   - Worker (apps/worker, WORKER_HEALTH_PORT 4100): only JSON /healthz/live and /healthz/ready.
+#     It has no Prometheus metrics endpoint, so it is not scraped here.
+#   - Optimizer (services/optimizer, OPTIMIZER_PORT 28090): only /health and /v1/repair. Not scraped.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+
+scrape_configs:
+  - job_name: roamtwice-api
+    metrics_path: /api/v1/metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      # Must equal METRICS_TOKEN in .env. This is the local default from .env.example, not a secret.
+      # Change both together if you set a different value.
+      credentials: local-metrics-token
+    static_configs:
+      - targets: ['host.docker.internal:4000']
+        labels:
+          service: api

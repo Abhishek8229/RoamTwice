@@ -9,6 +9,8 @@ import { currentUser, type AppDeps } from './context';
 import { httpDuration } from './lib/metrics';
 import { healthRoutes } from './routes/health';
 import { intakeRoutes } from './routes/intake';
+import { itineraryRoutes } from './routes/itineraries';
+import { editRoutes } from './routes/edits';
 import { meRoutes } from './routes/me';
 import { tripRoutes } from './routes/trips';
 import { planRoutes } from './routes/plans';
@@ -21,9 +23,17 @@ import { communityRoutes } from './routes/community';
 import { mediaRoutes } from './routes/media';
 import { recapRoutes } from './routes/recap';
 
+/**
+ * Trust exactly N proxy hops of X-Forwarded-For (as proxy-addr does for a number), so req.ip is
+ * the address the nearest trusted proxy saw, never the client-written left end of the header.
+ */
+export const trustProxyHops = (hops: number) => (_address: string, hop: number) => hop < hops;
+
 export interface BuildOptions {
   readonly kick: () => void;
   readonly logger?: boolean | object;
+  /** Trusted proxy hops for X-Forwarded-For (env TRUST_PROXY_HOPS); defaults to 1. */
+  readonly trustProxyHops?: number;
 }
 
 export async function buildServer(
@@ -49,7 +59,7 @@ export async function buildServer(
       const h = req.headers['x-correlation-id'];
       return typeof h === 'string' && /^[\w-]{8,64}$/.test(h) ? h : randomUUID();
     },
-    trustProxy: true,
+    trustProxy: trustProxyHops(opts.trustProxyHops ?? 1),
     bodyLimit: 2 * 1024 * 1024,
   });
   const deps = make(app.log);
@@ -120,7 +130,14 @@ export async function buildServer(
   app.route({
     method: ['GET', 'POST'],
     url: '/api/auth/*',
-    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+    // Credential endpoints are strict per IP. Session reads happen on every page load and many
+    // travelers can share one address (campus, office, mobile carrier NAT), so they get more room.
+    config: {
+      rateLimit: {
+        max: (req: { url: string }) => (req.url.startsWith('/api/auth/get-session') ? 600 : 60),
+        timeWindow: '1 minute',
+      },
+    },
     async handler(req, reply) {
       const url = new URL(req.url, deps.env.NEXT_PUBLIC_APP_URL);
       const headers = fromNodeHeaders(req.headers);
@@ -130,6 +147,10 @@ export async function buildServer(
         headers,
         ...(req.body ? { body: JSON.stringify(req.body) } : {}),
       });
+      // Resolve who is signing out before the session row is deleted, so their sockets can be closed.
+      const signingOut = url.pathname.endsWith('/sign-out')
+        ? await currentUser(deps, req).catch(() => null)
+        : null;
       const response = await deps.auth.handler(request);
       reply.status(response.status);
       response.headers.forEach((value, key) => {
@@ -137,10 +158,7 @@ export async function buildServer(
       });
       const cookies = response.headers.getSetCookie();
       if (cookies.length) reply.header('set-cookie', cookies);
-      if (url.pathname.endsWith('/sign-out')) {
-        const u = await currentUser(deps, req).catch(() => null);
-        if (u) deps.hub.disconnectUser(u.id);
-      }
+      if (signingOut && response.ok) deps.hub.disconnectUser(signingOut.id);
       return reply.send(response.body ? await response.text() : null);
     },
   });
@@ -163,7 +181,10 @@ export async function buildServer(
       return;
     }
     socket.off('message', hold);
-    deps.hub.attach(socket, { id: session.user.id, name: session.user.name }, early);
+    deps.hub.attach(socket, { id: session.user.id, name: session.user.name }, early, {
+      id: session.session.id,
+      expiresAt: new Date(session.session.expiresAt),
+    });
   });
 
   healthRoutes(app, deps);
@@ -176,6 +197,8 @@ export async function buildServer(
   jobRoutes(app, deps, opts.kick);
   discoverRoutes(app, deps);
   intakeRoutes(app, deps);
+  itineraryRoutes(app, deps);
+  editRoutes(app, deps);
   communityRoutes(app, deps, opts.kick);
   mediaRoutes(app, deps);
   recapRoutes(app, deps);

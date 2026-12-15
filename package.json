@@ -31,6 +31,7 @@
     "verify": "node scripts/verify.mjs",
     "rehearse:restore": "node scripts/rehearse-restore.mjs",
     "cost:worksheet": "node scripts/cost/worksheet.mjs",
+    "bench": "pnpm --filter @roamtwice/api exec tsx bench/engine.ts",
     "geodata": "node scripts/geodata/build.mjs"
   },
   "devDependencies": {

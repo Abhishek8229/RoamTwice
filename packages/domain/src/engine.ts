@@ -12,6 +12,7 @@ import type {
 } from './plan';
 import { clockToInstant, MINUTE, toInstant, toLocal } from './time';
 import { hashOf } from './hash';
+import { isStale, type Provenance } from './provenance';
 import { RULES, type RuleId } from './rules';
 
 export const ENGINE_VERSION = 'engine-1.2.0';
@@ -100,6 +101,11 @@ export interface EvaluateOptions {
   readonly scenario?: readonly Perturbation[];
   readonly choices?: readonly string[];
   readonly locks?: readonly string[];
+  /**
+   * Wall-clock instant for freshness checks (R-EVID-STALE). Omitted = no staleness check, so
+   * pure evaluations stay independent of the current time.
+   */
+  readonly asOf?: number;
 }
 
 export interface EngineResult {
@@ -157,6 +163,17 @@ export function implicitLevers(plan: PlanDocument, scenario: readonly Perturbati
   const out: Lever[] = [];
   const eventsById = new Map(plan.events.map((e) => [e.id, e]));
   for (const p of scenario) {
+    if (p.type === 'experience.add') {
+      // The added stop is a wish, so the repair search may suggest dropping it again.
+      const id = addedExperienceId(p);
+      if (!out.some((l) => l.kind === 'event.skip' && l.eventId === id))
+        out.push({
+          id: `auto-skip-${id}`,
+          kind: 'event.skip',
+          eventId: id,
+          label: `Skip ${p.title} (added)`,
+        });
+    }
     if (p.type === 'event.close') {
       const ev = eventsById.get(p.eventId);
       if (ev && !plan.levers.some((l) => l.kind === 'event.skip' && l.eventId === p.eventId)) {
@@ -206,6 +223,48 @@ export function implicitLevers(plan: PlanDocument, scenario: readonly Perturbati
 
 export function allLevers(plan: PlanDocument, scenario: readonly Perturbation[]): Lever[] {
   return [...plan.levers, ...implicitLevers(plan, scenario)];
+}
+
+/** Stable id of the stop an `experience.add` what-if inserts. */
+export const addedExperienceId = (p: { afterEventId: string; title: string }) =>
+  `whatif-${p.afterEventId}-${hashOf(p.title).slice(0, 6)}`;
+
+/**
+ * Apply what-if additions (F03 "add an experience") to a copy of the plan: the new stop follows
+ * the chosen stop, at the same place and with the same people, and everything that followed that
+ * stop now follows the new one. The stored plan is never changed.
+ */
+export function withScenarioAdditions(
+  plan: PlanDocument,
+  scenario: readonly Perturbation[],
+): PlanDocument {
+  const adds = scenario.filter(
+    (p): p is Extract<Perturbation, { type: 'experience.add' }> => p.type === 'experience.add',
+  );
+  if (!adds.length) return plan;
+  let events = [...plan.events];
+  for (const a of adds) {
+    const base = events.find((e) => e.id === a.afterEventId);
+    const id = addedExperienceId(a);
+    if (!base || events.some((e) => e.id === id)) continue;
+    const added: PlanEvent = {
+      id,
+      dayId: base.dayId,
+      kind: 'activity',
+      title: a.title,
+      placeId: base.placeId ?? base.toPlaceId,
+      attendees: base.attendees,
+      after: [base.id],
+      durationMin: a.durationMin,
+      experience: true,
+      provenance: { label: 'user_supplied', source: 'What-if: added experience' },
+    };
+    events = events.map((e) =>
+      e.after.includes(base.id) ? { ...e, after: e.after.map((x) => (x === base.id ? id : x)) } : e,
+    );
+    events.splice(events.indexOf(base) + 1, 0, added);
+  }
+  return { ...plan, events };
 }
 
 function buildEffective(plan: PlanDocument, opts: EvaluateOptions): Effective {
@@ -496,11 +555,13 @@ export function evaluate(
   priv: PrivateInputs,
   opts: EvaluateOptions = {},
 ): EngineResult {
+  plan = withScenarioAdditions(plan, opts.scenario ?? []);
   const eff = buildEffective(plan, opts);
   const issues: Issue[] = [];
   const places = new Map(plan.places.map((p) => [p.id, p]));
   const days = new Map(plan.days.map((d) => [d.id, d]));
   const travelersById = new Map(plan.travelers.map((t) => [t.id, t]));
+  const routeIds = new Set(plan.routes.map((r) => r.id));
   const dayStarts: Record<string, number> = {};
   for (const d of plan.days) {
     dayStarts[d.id] =
@@ -602,6 +663,21 @@ export function evaluate(
       const delta = eff.durationDelta.get(ev.id) ?? 0;
       durationMin = Math.max(ev.minDurationMin ?? 0, scaled + delta, 0);
     }
+    if (ev.routeId && !routeIds.has(ev.routeId))
+      issues.push(
+        mkIssue(
+          'R-EVID-ROUTE-UNKNOWN',
+          'evidence',
+          [ev.id],
+          `No route is known for “${ev.title}”; its travel time is not backed by a route`,
+          {
+            actions: [
+              { kind: 'jump', eventId: ev.id },
+              { kind: 'add_evidence', targetId: ev.id },
+            ],
+          },
+        ),
+      );
 
     let start = earliest;
     let status: EventStatus = 'scheduled';
@@ -1025,6 +1101,7 @@ export function evaluate(
     }
   }
 
+  if (opts.asOf !== undefined) issues.push(...staleFacts(plan, opts.asOf));
   const sortedIssues = sortIssues(issues);
   return {
     engineVersion: ENGINE_VERSION,
@@ -1125,6 +1202,84 @@ function checkTravelerPreferences(
     }
     flush();
   }
+  // Meal breaks: a long day of stops with no meal for more than six hours gets a soft warning.
+  {
+    const MEAL_GAP_MIN = 360;
+    const byDay = new Map<string, ScheduledEvent[]>();
+    for (const e of scheduledMine) byDay.set(e.dayId, [...(byDay.get(e.dayId) ?? []), e]);
+    for (const [, evs] of byDay) {
+      if (evs.filter((e) => e.experience && e.kind !== 'meal').length < 2) continue;
+      const sorted = [...evs].sort((a, b) => a.start - b.start);
+      let since = sorted[0]!.start;
+      let stretch: ScheduledEvent[] = [];
+      let worst: { min: number; ids: string[] } | null = null;
+      const close = (at: number) => {
+        const min = Math.round((at - since) / MINUTE);
+        if (min > MEAL_GAP_MIN && (!worst || min > worst.min))
+          worst = { min, ids: stretch.filter((e) => e.experience).map((e) => e.id) };
+      };
+      for (const e of sorted) {
+        if (e.kind === 'meal') {
+          close(e.start);
+          since = e.end;
+          stretch = [];
+        } else stretch.push(e);
+      }
+      close(Math.max(...sorted.map((e) => e.end)));
+      const w = worst as { min: number; ids: string[] } | null;
+      if (w && w.ids.length)
+        issues.push(
+          mkIssue(
+            'R-PREF-MEAL',
+            'soft',
+            w.ids,
+            `${t.name} goes ${Math.floor(w.min / 60)} h ${w.min % 60} min without a meal break`,
+            {
+              travelerId: t.id,
+              required: MEAL_GAP_MIN,
+              available: w.min,
+              unit: 'min',
+              actions: [{ kind: 'jump', eventId: w.ids[0]! }],
+            },
+          ),
+        );
+    }
+  }
+  if (t.restMinPerDay) {
+    // Free time = rest stops plus idle gaps between this traveler's stops on that day.
+    const byDay = new Map<string, ScheduledEvent[]>();
+    for (const e of scheduledMine) byDay.set(e.dayId, [...(byDay.get(e.dayId) ?? []), e]);
+    for (const [, evs] of byDay) {
+      if (!evs.some((e) => e.experience)) continue;
+      const sorted = [...evs].sort((a, b) => a.start - b.start);
+      let free = 0;
+      let lastEnd = sorted[0]!.start;
+      for (const e of sorted) {
+        free += Math.max(0, e.start - lastEnd) / MINUTE;
+        if (e.kind === 'rest') free += e.durationMin;
+        lastEnd = Math.max(lastEnd, e.end);
+      }
+      free = Math.round(free);
+      if (free < t.restMinPerDay) {
+        const ids = sorted.filter((e) => e.experience).map((e) => e.id);
+        issues.push(
+          mkIssue(
+            'R-PREF-REST',
+            'soft',
+            ids,
+            `${t.name} gets ${free} min of free time on this day (wants ${t.restMinPerDay} min)`,
+            {
+              travelerId: t.id,
+              required: t.restMinPerDay,
+              available: free,
+              unit: 'min',
+              actions: [{ kind: 'jump', eventId: ids[0]! }],
+            },
+          ),
+        );
+      }
+    }
+  }
   if (t.maxWalkMinPerDay) {
     const byDay = new Map<string, { min: number; ids: string[] }>();
     for (const e of scheduledMine) {
@@ -1154,6 +1309,40 @@ function checkTravelerPreferences(
       }
     }
   }
+}
+
+/** Facts whose provenance says they expire (maxAgeHours since retrievedAt) and have expired. */
+export function staleFacts(plan: PlanDocument, asOf: number): Issue[] {
+  const out: Issue[] = [];
+  const check = (p: Provenance | undefined, what: string, eventIds: string[], targetId: string) => {
+    if (!p || !isStale(p, asOf) || !p.maxAgeHours) return;
+    const age = Math.max(0, (asOf - Date.parse(p.retrievedAt!)) / 3_600_000) || 0;
+    out.push(
+      mkIssue(
+        'R-EVID-STALE',
+        'evidence',
+        eventIds,
+        `${what} was retrieved ${Math.floor(age)} h ago from ${p.source} (valid for ${p.maxAgeHours} h); check it again`,
+        {
+          available: Math.floor(age * 60),
+          required: p.maxAgeHours * 60,
+          unit: 'min',
+          actions: [
+            ...(eventIds[0] ? [{ kind: 'jump' as const, eventId: eventIds[0] }] : []),
+            { kind: 'add_evidence' as const, targetId },
+          ],
+        },
+      ),
+    );
+  };
+  for (const c of plan.charges)
+    check(c.provenance, `The price of “${c.title}”`, c.eventId ? [c.eventId] : [], c.id);
+  for (const p of plan.places) {
+    const at = plan.events.filter((e) => e.placeId === p.id).map((e) => e.id);
+    if (p.hours) check(p.hours.provenance, `Opening hours of ${p.name}`, at, p.id);
+  }
+  for (const e of plan.events) if (e.fixedStart) check(e.provenance, `“${e.title}”`, [e.id], e.id);
+  return out;
 }
 
 function formatMinor(minor: number, currency: string): string {
@@ -1200,23 +1389,44 @@ export function sortIssues(issues: readonly Issue[]): Issue[] {
 
 /** Remove private detail from issues for a viewer who is not the affected traveler. */
 export function redactIssues(issues: readonly Issue[], viewerTravelerId: string | null): Issue[] {
-  return issues.map((i) => {
-    if (!i.private || (viewerTravelerId && i.travelerId === viewerTravelerId)) return i;
+  // Other travelers' private issues of one rule collapse into a single group issue placed after
+  // the viewer's own issues of that rule. Per-traveler ids, order or positions would identify
+  // whom they concern, because traveler ids are visible in the plan.
+  const kept: Issue[] = [];
+  const groups = new Map<string, Issue[]>();
+  for (const i of issues) {
+    if (!i.private || (viewerTravelerId && i.travelerId === viewerTravelerId)) kept.push(i);
+    else groups.set(i.ruleId, [...(groups.get(i.ruleId) ?? []), i]);
+  }
+  const grouped: Issue[] = [...groups.entries()].map(([ruleId, list]) => {
+    const n = list.length;
+    const actions = new Map<string, IssueAction>();
+    for (const a of list.flatMap((x) => x.actions))
+      if (a.kind === 'repair') actions.set(JSON.stringify(a), a);
     return {
-      id: `${i.ruleId}:redacted:${hashOf(i.id).slice(0, 6)}`,
-      ruleId: i.ruleId,
-      severity: i.severity,
-      eventIds: i.eventIds,
+      id: `${ruleId}:redacted`,
+      ruleId: ruleId as RuleId,
+      severity: list[0]!.severity,
+      eventIds: [...new Set(list.flatMap((x) => x.eventIds))].sort(),
       message:
-        i.ruleId === 'R-BUDGET-CEILING'
-          ? 'A traveler’s private budget is exceeded by this plan'
-          : 'A traveler’s private constraint is affected',
-      actions: i.actions.filter((a) => a.kind === 'repair'),
+        ruleId === 'R-BUDGET-CEILING'
+          ? n === 1
+            ? 'A traveler’s private budget is exceeded by this plan'
+            : `${n} travelers’ private budgets are exceeded by this plan`
+          : n === 1
+            ? 'A traveler’s private constraint is affected'
+            : `${n} travelers’ private constraints are affected`,
+      actions: [...actions.values()],
       private: true,
     };
   });
+  // Stable sort by severity and rule only, so group placement never depends on hidden ids.
+  return [...kept, ...grouped].sort(
+    (a, b) =>
+      SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
+      RULES[a.ruleId].order - RULES[b.ruleId].order,
+  );
 }
-
 export function eventById(result: EngineResult, id: string): ScheduledEvent | undefined {
   return result.events.find((e) => e.id === id);
 }

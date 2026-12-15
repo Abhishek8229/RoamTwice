@@ -5,116 +5,21 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Compass, Play, Sparkles, MapPin, ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { LngLat } from '@roamtwice/domain';
-import { GROUP_CANDIDATES, GROUP_PROMPT, JAIPUR_PLAN, SAMPLE_TRIPS } from '@roamtwice/fixtures';
 import { Badge, Button } from '@/components/ui/primitives';
 import { SiteNav } from '@/components/SiteNav';
-import type { GlobeHandle, GlobeRoute } from '@/components/map/Globe';
+import type { GlobeHandle } from '@/components/map/Globe';
+import { MapLoading } from '@/components/map/MapLoading';
+import type { LandingData } from './data';
 
-const Globe = dynamic(() => import('@/components/map/Globe').then((m) => m.Globe), { ssr: false });
+const Globe = dynamic(() => import('@/components/map/Globe').then((m) => m.Globe), {
+  ssr: false,
+  loading: () => <MapLoading variant="globe" label="Loading the globe…" />,
+});
 
-const ROUTES: GlobeRoute[] = [
-  ...JAIPUR_PLAN.routes
-    .filter((r) => r.id === 'r-delhi-jaipur-rail' || r.id === 'r-agra-jaipur-road')
-    .map((r) => ({
-      id: r.id,
-      coordinates: r.coordinates,
-      color: r.mode === 'train' ? '#ffc145' : '#5aa9ff',
-      schematic: r.geometrySource !== 'osm',
-    })),
-  {
-    id: 'dl-rk',
-    coordinates: [
-      [77.2197, 28.643],
-      [78.2676, 30.0869],
-    ],
-    color: '#4ad6a7',
-    schematic: true,
-  },
-  {
-    id: 'lk-rk',
-    coordinates: [
-      [80.9462, 26.8467],
-      [78.2676, 30.0869],
-    ],
-    color: '#4ad6a7',
-    schematic: true,
-  },
-  {
-    id: 'jp-rk',
-    coordinates: [
-      [75.7878, 26.9196],
-      [78.2676, 30.0869],
-    ],
-    color: '#c38bff',
-    schematic: true,
-  },
-  {
-    id: 'dl-ms',
-    coordinates: [
-      [77.2197, 28.643],
-      [78.0644, 30.4598],
-    ],
-    color: '#ff6b4a',
-    schematic: true,
-  },
-  {
-    id: 'dl-ks',
-    coordinates: [
-      [77.2197, 28.643],
-      [77.315, 32.01],
-    ],
-    color: '#ff8fc7',
-    schematic: true,
-  },
-];
-
-interface Dest {
-  id: string;
-  name: string;
-  lngLat: LngLat;
-  zoom: number;
-  blurb: string;
-  href: string;
-  cta: string;
-  sample?: boolean;
-}
-
-const DESTS: Dest[] = [
-  {
-    id: 'jaipur',
-    name: 'Jaipur',
-    lngLat: [75.81, 26.925],
-    zoom: 12.6,
-    blurb: 'Five friends, three origins, an 18:30 train home.',
-    href: '/play/jaipur',
-    cta: 'Play the weekend',
-    sample: true,
-  },
-  {
-    id: 'rishikesh-sample',
-    name: 'Rishikesh',
-    lngLat: [78.33, 30.12],
-    zoom: 11,
-    blurb: 'River weekend where rain can close rafting.',
-    href: '/play/rishikesh',
-    cta: 'Play the river weekend',
-    sample: true,
-  },
-  ...GROUP_CANDIDATES.filter((c) => c.id !== 'rishikesh').map((c) => ({
-    id: c.id,
-    name: c.name,
-    lngLat: c.lngLat,
-    zoom: 9.5,
-    blurb: `${c.region} · compare for a group from Delhi, Lucknow and Jaipur`,
-    href: '/discover',
-    cta: 'Compare for my group',
-  })),
-];
-
-export function Landing() {
+export function Landing({ routes, dests, sampleCount, groupPrompt }: LandingData) {
   const router = useRouter();
   const globe = useRef<GlobeHandle>(null);
+  const card = useRef<HTMLDivElement>(null);
   const [prompt, setPrompt] = useState('');
   const [active, setActive] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -128,12 +33,12 @@ export function Landing() {
   }, [prompt]);
 
   const pick = (id: string) => {
-    const d = DESTS.find((x) => x.id === id);
+    const d = dests.find((x) => x.id === id);
     if (!d) return;
     setActive(id);
     globe.current?.flyTo(d.lngLat, d.zoom);
   };
-  const activeDest = DESTS.find((d) => d.id === active);
+  const activeDest = dests.find((d) => d.id === active);
 
   return (
     <div className="relative min-h-dvh overflow-hidden bg-ink-950">
@@ -143,10 +48,11 @@ export function Landing() {
         ) : (
           <Globe
             ref={globe}
-            routes={ROUTES}
-            destinations={DESTS.map((d) => ({ id: d.id, name: d.name, lngLat: d.lngLat }))}
+            routes={routes}
+            destinations={dests.map((d) => ({ id: d.id, name: d.name, lngLat: d.lngLat }))}
             onPick={pick}
             onFail={setFailed}
+            avoid={card}
           />
         )}
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-ink-950/95 via-ink-950/40 to-transparent md:via-ink-950/20" />
@@ -160,27 +66,27 @@ export function Landing() {
         id="main"
         className="pointer-events-none relative z-10 mx-auto grid max-w-7xl gap-8 px-4 pb-10 pt-6 md:grid-cols-[minmax(0,34rem)_1fr] md:pt-14"
       >
-        <section className="pointer-events-auto rise">
-          <Badge tone="neutral" className="mb-4">
+        <section className="pointer-events-auto">
+          <Badge tone="neutral" className="rise mb-4">
             <Sparkles className="size-3" aria-hidden /> Try it without an account
           </Badge>
-          <h1 className="font-display text-5xl font-bold leading-[0.95] tracking-tight text-white sm:text-6xl md:text-7xl">
+          <h1 className="rise-slide font-display text-5xl font-bold leading-[0.95] tracking-tight text-white sm:text-6xl md:text-7xl">
             Live your trip{' '}
             <span className="bg-gradient-to-r from-saffron to-ember bg-clip-text text-transparent">
               before you take it.
             </span>
           </h1>
-          <p className="mt-5 max-w-lg text-lg text-ink-200">
+          <p className="rise-slide mt-5 max-w-lg text-lg text-ink-200">
             Watch everyone&apos;s journey play out on the map. Change one thing — a late train, a
             friend who drops out, rain — and see exactly what breaks, what it costs and the smallest
             fix.
           </p>
 
           <form
-            className="mt-7 rounded-card border border-white/10 bg-ink-900/85 p-3 shadow-float backdrop-blur"
+            className="rise mt-7 rounded-card border border-white/10 bg-ink-900/85 p-3 shadow-float backdrop-blur"
             onSubmit={(e) => {
               e.preventDefault();
-              router.push(`/plan/new?prompt=${encodeURIComponent(prompt.trim() || GROUP_PROMPT)}`);
+              router.push(`/plan/new?prompt=${encodeURIComponent(prompt.trim() || groupPrompt)}`);
             }}
           >
             <label htmlFor="prompt" className="px-1 text-sm font-semibold text-ink-200">
@@ -227,7 +133,7 @@ export function Landing() {
               <button
                 type="button"
                 className="mt-2 text-left text-xs text-ink-400 underline decoration-dotted underline-offset-4 hover:text-ink-200"
-                onClick={() => setPrompt(GROUP_PROMPT)}
+                onClick={() => setPrompt(groupPrompt)}
               >
                 Use the example: five college friends, three origins, ₹8,000 each →
               </button>
@@ -235,7 +141,7 @@ export function Landing() {
           </form>
 
           <ol
-            className="mt-6 flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-300"
+            className="rise mt-6 flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-300"
             aria-label="How it works"
           >
             {[
@@ -260,7 +166,7 @@ export function Landing() {
           aria-labelledby="dest-h"
           className="pointer-events-auto self-end md:justify-self-end"
         >
-          <div className="glass w-full max-w-sm rounded-card p-3 shadow-float">
+          <div ref={card} className="glass w-full max-w-sm rounded-card p-3 shadow-float">
             <h2
               id="dest-h"
               className="px-1 text-xs font-semibold uppercase tracking-wider text-ink-300"
@@ -268,7 +174,7 @@ export function Landing() {
               Explore on the globe
             </h2>
             <ul className="mt-2 space-y-1">
-              {DESTS.map((d) => (
+              {dests.map((d) => (
                 <li key={d.id}>
                   <button
                     type="button"
@@ -322,7 +228,7 @@ export function Landing() {
             <p className="mt-3 px-1 text-[11px] leading-relaxed text-ink-400">
               Coverage today: sample corridors from Delhi, Agra, Lucknow and Jaipur, with
               street-level detail in Jaipur. Elsewhere you can still plan with your own quotes.{' '}
-              {Object.keys(SAMPLE_TRIPS).length} playable samples; all sample data is synthetic.
+              {sampleCount} playable samples; all sample data is synthetic.
             </p>
           </div>
         </section>

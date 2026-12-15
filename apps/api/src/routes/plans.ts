@@ -13,20 +13,22 @@ import {
   diffPlans,
   ENGINE_VERSION,
   findRepairs,
+  solverProblem,
+  withSolverProposal,
   threeWayMerge,
   type Perturbation,
   type PlanCommand,
   type PlanDocument,
 } from '@roamtwice/domain';
 import { randomUUID } from 'node:crypto';
-import { idempotencyKey, requireUser, type AppDeps } from '../context';
+import { idempotencyKey, requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { repairOutcomes, revisionsCommitted, staleWrites } from '../lib/metrics';
 import { evaluateFor, repairView } from '../services/evaluation';
 import { withIdempotency } from '../services/idempotency';
 import { emit } from '../services/outbox';
-import { loadPrivateInputs, sanitizeDocFor } from '../services/privacy';
+import { loadPrivateInputs, privateInputsFor, sanitizeDocFor } from '../services/privacy';
 import { authorizeCommands, commitRevision, headOf, summarize } from '../services/revisions';
 
 interface PreviewRecord {
@@ -382,7 +384,7 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   // ───────── What-if scenarios (F03): preview is read-only; apply is a separate authorised write.
   app.post(
     `${P}/scenarios/preview`,
-    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 120, '1 minute') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const { tripId, branchId } = req.params as { tripId: string; branchId: string };
@@ -392,11 +394,30 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
       if (head.number !== body.baseRevision)
         throw errors.stale({ headRevision: head.number, headRevisionId: head.id, branchId });
       const priv = await loadPrivateInputs(db, deps.cipher, tripId);
-      const outcome = findRepairs(doc, priv, {
-        scenario: body.scenario as Perturbation[],
+      // Other travelers' ceilings at ₹1,000 resolution: repeated previews reveal no more than that.
+      const applied = privateInputsFor(priv, m.travelerId);
+      const repairReq = {
+        scenario: limitBudgetProbes(body.scenario as Perturbation[], m.travelerId),
         locks: body.locks,
         deadlineMs: 2000,
-      });
+      };
+      let outcome = findRepairs(doc, applied, repairReq);
+      // Large searches the engine could not finish exhaustively may ask the optional solver.
+      // Its proposal is adopted only if the engine confirms it is feasible and better.
+      let solver: { used: boolean; adopted?: boolean; reason: string } | undefined;
+      if (!outcome.exhaustive && outcome.status !== 'not_needed' && deps.optimizer) {
+        try {
+          const r = await deps.optimizer.solve(solverProblem(doc, applied, repairReq));
+          if (r.lever_ids.length) {
+            const w = withSolverProposal(doc, applied, repairReq, outcome, r.lever_ids);
+            outcome = w.outcome;
+            solver = { used: true, adopted: w.adopted, reason: w.reason };
+          } else solver = { used: true, adopted: false, reason: `solver: ${r.status}` };
+        } catch (err) {
+          req.log.warn({ err: (err as Error).message }, 'optimizer unavailable');
+          solver = { used: false, reason: 'optimizer unavailable; engine result shown' };
+        }
+      }
       repairOutcomes.inc({ status: outcome.status });
       const previewId = randomUUID();
       const record: PreviewRecord = {
@@ -404,7 +425,7 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
         branchId,
         revision: head.number,
         docHash: head.docHash,
-        scenario: body.scenario as Perturbation[],
+        scenario: repairReq.scenario,
         locks: body.locks,
         best: outcome.best ? [...outcome.best.leverIds] : null,
         alternative: outcome.alternative ? [...outcome.alternative.leverIds] : null,
@@ -415,6 +436,7 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
         previewId,
         inputRevision: head.number,
         evidenceAt: head.createdAt.toISOString(),
+        ...(solver ? { solver } : {}),
         ...repairView(outcome, m.travelerId, priv),
       };
     },
@@ -458,5 +480,25 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
     );
     kick();
     return reply.status(out.status).send(out.body);
+  });
+}
+
+/** Budget what-ifs move in ₹250 steps, the step the what-if slider uses. */
+const BUDGET_STEP_MINOR = 25_000;
+
+/**
+ * Repeated previews must not reveal another traveler's private ceiling (F04). Cutting one
+ * traveler's budget is only allowed for your own; group-wide cuts are rounded to ₹250 steps so
+ * a binary search cannot pin a ceiling to the rupee.
+ */
+export function limitBudgetProbes(scenario: Perturbation[], travelerId: string): Perturbation[] {
+  return scenario.map((p) => {
+    if (p.type !== 'budget.reduce') return p;
+    if (p.participantId && p.participantId !== travelerId)
+      throw errors.forbidden('You can only test a smaller budget for yourself or the whole group');
+    return {
+      ...p,
+      amountMinor: Math.floor(p.amountMinor / BUDGET_STEP_MINOR) * BUDGET_STEP_MINOR,
+    };
   });
 }

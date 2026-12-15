@@ -12,6 +12,7 @@ import { api } from '@/lib/api';
 import { clock, inr } from '@/lib/format';
 import { createSandbox } from '@/lib/sandbox';
 import { Simulator } from './Simulator';
+import { StressPreview } from './StressPreview';
 import type { CandidateView, RepairView } from './WhatIf';
 
 function cand(c: RepairCandidate | undefined): CandidateView | null {
@@ -139,6 +140,21 @@ export function SandboxSimulator({ sampleId }: { sampleId: string }) {
       }}
       applyLabel="Apply in sandbox"
       canApply
+      extraTabs={[
+        {
+          id: 'stress',
+          label: 'Stress',
+          content: (
+            <StressPreview
+              plan={plan}
+              onReplay={(s) => {
+                state.commit({ scenario: s, choices: [] });
+                toast('Replaying an example failure in What if (the plan is unchanged).', 'info');
+              }}
+            />
+          ),
+        },
+      ]}
       onUndo={state.undo}
       onRedo={state.redo}
       onReset={() => {

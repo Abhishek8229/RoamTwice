@@ -1,0 +1,13 @@
+# Grafana provisioning (mounted at /etc/grafana/provisioning by docker-compose.yml).
+# Adds the local Prometheus from the same compose project as the default data source.
+# No dashboards are provisioned.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: roamtwice-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

@@ -3,6 +3,7 @@ import { ProfilePatchSchema } from '@roamtwice/contracts';
 import type { Prisma } from '@roamtwice/db';
 import { requireUser, type AppDeps } from '../context';
 import { parse } from '../lib/http';
+import { isModerator } from '../lib/moderation';
 
 export function meRoutes(app: FastifyInstance, deps: AppDeps) {
   const { db } = deps;
@@ -17,7 +18,7 @@ export function meRoutes(app: FastifyInstance, deps: AppDeps) {
     const sessions = await db.session.count({
       where: { userId: user.id, expiresAt: { gt: new Date() } },
     });
-    return { user, profile, activeSessions: sessions };
+    return { user, profile, activeSessions: sessions, moderator: isModerator(user.email) };
   });
 
   app.patch('/api/v1/me/profile', async (req) => {

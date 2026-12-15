@@ -143,6 +143,7 @@ model Trip {
   startsOn         String?
   endsOn           String?
   decisionRule     String     @default("organizer_final") // organizer_final | majority_then_organizer | unanimous
+  finalApproverId  String? /// User who makes the final call; null = any organizer.
   finalBranchId    String?    @db.Uuid
   finalRevisionId  String?    @db.Uuid
   forkedFromPubId  String?    @db.Uuid
@@ -300,6 +301,7 @@ model Comment {
   trip          Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
   branchId      String?   @db.Uuid
   anchorEventId String?
+  kind          String    @default("comment") // comment | activity | destination (proposals)
   authorId      String
   body          String
   createdAt     DateTime  @default(now())
@@ -363,21 +365,21 @@ model OutboxEvent {
 // ───────────────────────────── Costs and travel actuals (F10)
 
 model ExpenseEntry {
-  id         String   @id @default(uuid()) @db.Uuid
-  tripId     String   @db.Uuid
-  trip       Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  clientId   String /// client-generated; replay-safe
-  kind       String // payment | refund | settlement | adjustment
-  currency   String
+  id          String   @id @default(uuid()) @db.Uuid
+  tripId      String   @db.Uuid
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  clientId    String /// client-generated; replay-safe
+  kind        String // payment | refund | settlement | adjustment
+  currency    String
   amountMinor BigInt
-  payerId    String /// traveler id
-  split      Json     @default("[]")
-  toId       String?
-  note       String?
-  occurredAt DateTime
-  createdBy  String
-  createdAt  DateTime @default(now())
-  correctsId String?  @db.Uuid
+  payerId     String /// traveler id
+  split       Json     @default("[]")
+  toId        String?
+  note        String?
+  occurredAt  DateTime
+  createdBy   String
+  createdAt   DateTime @default(now())
+  correctsId  String?  @db.Uuid
 
   @@unique([tripId, clientId])
   @@map("expense_entry")
@@ -437,22 +439,22 @@ model ChecklistItem {
 // ───────────────────────────── Simulation jobs (F09)
 
 model StressRun {
-  id          String    @id @default(uuid()) @db.Uuid
-  tripId      String    @db.Uuid
-  trip        Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  branchId    String    @db.Uuid
-  revisionId  String    @db.Uuid
-  config      Json
-  inputHash   String
-  status      String    @default("queued") // queued | running | completed | cancelled | failed
-  progress    Int       @default(0)
-  summary     Json?
-  error       String?
-  createdBy   String
-  createdAt   DateTime  @default(now())
-  startedAt   DateTime?
-  finishedAt  DateTime?
-  expiresAt   DateTime?
+  id         String    @id @default(uuid()) @db.Uuid
+  tripId     String    @db.Uuid
+  trip       Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  branchId   String    @db.Uuid
+  revisionId String    @db.Uuid
+  config     Json
+  inputHash  String
+  status     String    @default("queued") // queued | running | completed | cancelled | failed
+  progress   Int       @default(0)
+  summary    Json?
+  error      String?
+  createdBy  String
+  createdAt  DateTime  @default(now())
+  startedAt  DateTime?
+  finishedAt DateTime?
+  expiresAt  DateTime?
 
   @@index([tripId, createdAt])
   @@map("stress_run")
@@ -461,19 +463,19 @@ model StressRun {
 // ───────────────────────────── Media, publication and community (F11)
 
 model Upload {
-  id         String    @id @default(uuid()) @db.Uuid
-  tripId     String?   @db.Uuid
-  trip       Trip?     @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  ownerId    String
-  objectKey  String    @unique
-  purpose    String // booking | photo | recap_video
-  mime       String
-  bytes      Int
-  sha256     String?
-  status     String    @default("pending") // pending | quarantined | ready | rejected | deleted
-  extracted  Json?
-  createdAt  DateTime  @default(now())
-  deletedAt  DateTime?
+  id        String    @id @default(uuid()) @db.Uuid
+  tripId    String?   @db.Uuid
+  trip      Trip?     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  ownerId   String
+  objectKey String    @unique
+  purpose   String // booking | photo | recap_video
+  mime      String
+  bytes     Int
+  sha256    String?
+  status    String    @default("pending") // pending | quarantined | ready | rejected | deleted
+  extracted Json?
+  createdAt DateTime  @default(now())
+  deletedAt DateTime?
 
   @@index([ownerId])
   @@map("upload")
@@ -497,24 +499,24 @@ model Recap {
 }
 
 model Publication {
-  id          String    @id @default(uuid()) @db.Uuid
-  slug        String    @unique
-  tripId      String    @db.Uuid
-  trip        Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
-  revisionId  String    @db.Uuid
-  publisherId String
+  id           String    @id @default(uuid()) @db.Uuid
+  slug         String    @unique
+  tripId       String    @db.Uuid
+  trip         Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  revisionId   String    @db.Uuid
+  publisherId  String
   /// Sanitised snapshot: no budgets, homes, bookings, contacts, comments or identities.
-  snapshot    Json
-  title       String
-  region      String
-  season      String
-  priceBand   String
+  snapshot     Json
+  title        String
+  region       String
+  season       String
+  priceBand    String
   durationDays Int
-  interests   String[]
-  status      String    @default("published") // published | unpublished | removed
-  expiresAt   DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  interests    String[]
+  status       String    @default("published") // published | unpublished | removed
+  expiresAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   bookmarks Bookmark[]
   reports   Report[]
@@ -601,15 +603,15 @@ model PlaceCatalog {
 
 /// Guest sandbox drafts preserved through sign-in. Claimable once with the token held by the browser.
 model GuestDraft {
-  id         String    @id @default(uuid()) @db.Uuid
-  tokenHash  String    @unique
-  document   Json
-  sandbox    Json      @default("{}")
-  createdAt  DateTime  @default(now())
-  expiresAt  DateTime
-  claimedAt  DateTime?
-  claimedBy  String?
-  tripId     String?   @db.Uuid
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique
+  document  Json
+  sandbox   Json      @default("{}")
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  claimedAt DateTime?
+  claimedBy String?
+  tripId    String?   @db.Uuid
 
   @@map("guest_draft")
 }

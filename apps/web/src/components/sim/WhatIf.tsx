@@ -1,7 +1,19 @@
 'use client';
 
 import clsx from 'clsx';
-import { CloudRain, Clock, UserMinus, Wallet, Wrench, X, Ban, TrainFront } from 'lucide-react';
+import { useState } from 'react';
+import {
+  CloudRain,
+  Clock,
+  Hourglass,
+  Plus,
+  UserMinus,
+  Wallet,
+  Wrench,
+  X,
+  Ban,
+  TrainFront,
+} from 'lucide-react';
 import type { EngineResult, Perturbation, PlanDocument } from '@roamtwice/domain';
 import { Badge, Button, Slider, Switch } from '@/components/ui/primitives';
 import { clock, inr, inrDelta } from '@/lib/format';
@@ -29,6 +41,9 @@ export interface RepairView {
   }[];
   readonly evaluated: number;
   readonly excludedByLock: readonly { id: string; label: string }[];
+  /** Server only: whether the search covered every combination, and who found the best repair. */
+  readonly exhaustive?: boolean;
+  readonly searchedBy?: 'engine' | 'ortools-cp-sat';
 }
 
 interface Props {
@@ -68,6 +83,8 @@ function describe(p: Perturbation, plan: PlanDocument): string {
       return `${p.chargeId} costs ${p.pct}% more`;
     case 'transport.missed':
       return `${ev(p.eventId)} missed`;
+    case 'experience.add':
+      return `Add ${p.title} after ${ev(p.afterEventId)} (${p.durationMin} min)`;
   }
 }
 
@@ -90,7 +107,21 @@ export function WhatIf({
   const withdrawn = scenario.find((p) => p.type === 'participant.withdraw') as
     Extract<Perturbation, { type: 'participant.withdraw' }> | undefined;
   const lastDay = plan.days[plan.days.length - 1]!;
-  const delay = get<'day.delay'>(`delay:${lastDay.id}`)?.minutes ?? 0;
+  // Waking late can happen on any day; the last day is the default because it ends at the train.
+  const delayed = scenario.find((p) => p.type === 'day.delay') as
+    Extract<Perturbation, { type: 'day.delay' }> | undefined;
+  const [lateDayId, setLateDayId] = useState(delayed?.dayId ?? lastDay.id);
+  const lateDay = plan.days.find((d) => d.id === lateDayId) ?? lastDay;
+  const delay = get<'day.delay'>(`delay:${lateDay.id}`)?.minutes ?? 0;
+  const stops = plan.events.filter((e) => e.kind === 'activity' || e.kind === 'meal');
+  const longer = scenario.find(
+    (p) => p.type === 'event.delay' && stops.some((s) => s.id === p.eventId),
+  ) as Extract<Perturbation, { type: 'event.delay' }> | undefined;
+  const [longerId, setLongerId] = useState(longer?.eventId ?? '');
+  const added = get<'experience.add'>('add:experience');
+  const [addAfter, setAddAfter] = useState(added?.afterEventId ?? stops[0]?.id ?? '');
+  const [addTitle, setAddTitle] = useState(added?.title ?? '');
+  const [addMin, setAddMin] = useState(added?.durationMin ?? 60);
   const fixedTransit = plan.events.filter((e) => e.fixedStart && e.kind === 'transit');
   const inbound = fixedTransit[0];
   const transitDelay = inbound ? (get<'event.delay'>(`edelay:${inbound.id}`)?.minutes ?? 0) : 0;
@@ -138,12 +169,31 @@ export function WhatIf({
           </select>
         </div>
         <div className="rounded-2xl bg-white/5 p-3">
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <Clock className="size-4 text-saffron" aria-hidden /> Late start
+          <div className="flex items-center justify-between gap-2 text-sm font-medium">
+            <span className="flex items-center gap-2">
+              <Clock className="size-4 text-saffron" aria-hidden /> Late start
+            </span>
+            {plan.days.length > 1 && (
+              <select
+                aria-label="Day that starts late"
+                className="h-9 rounded-xl border border-white/10 bg-ink-800 px-2 text-xs"
+                value={lateDay.id}
+                onChange={(e) => {
+                  for (const d of plan.days) onSet(`delay:${d.id}`, null);
+                  setLateDayId(e.target.value);
+                }}
+              >
+                {plan.days.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <Slider
             id="wf-delay"
-            label={`${lastDay.label} starts late by`}
+            label={`${lateDay.label} starts late by`}
             min={0}
             max={180}
             step={15}
@@ -151,12 +201,122 @@ export function WhatIf({
             format={(v) => (v ? `${v} min` : 'on time')}
             onChange={(v) =>
               onSet(
-                `delay:${lastDay.id}`,
-                v ? { type: 'day.delay', dayId: lastDay.id, minutes: v } : null,
+                `delay:${lateDay.id}`,
+                v ? { type: 'day.delay', dayId: lateDay.id, minutes: v } : null,
               )
             }
           />
+          <p className="text-xs text-ink-400">Waking late, a slow breakfast, a late check-out.</p>
         </div>
+        <div className="rounded-2xl bg-white/5 p-3">
+          <label htmlFor="wf-longer" className="flex items-center gap-2 text-sm font-medium">
+            <Hourglass className="size-4 text-saffron" aria-hidden /> A stop takes longer
+          </label>
+          <select
+            id="wf-longer"
+            className="mt-2 h-11 w-full rounded-xl border border-white/10 bg-ink-800 px-3 text-sm"
+            value={longerId}
+            onChange={(e) => {
+              if (longerId) onSet(`edelay:${longerId}`, null);
+              setLongerId(e.target.value);
+            }}
+          >
+            <option value="">Every stop as planned</option>
+            {stops.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.title}
+              </option>
+            ))}
+          </select>
+          {longerId && (
+            <Slider
+              id="wf-longer-min"
+              label={`${stops.find((s) => s.id === longerId)?.title ?? 'Stop'} runs longer by`}
+              min={0}
+              max={180}
+              step={15}
+              value={longer?.eventId === longerId ? longer.minutes : 0}
+              format={(v) => (v ? `${v} min` : 'as planned')}
+              onChange={(v) =>
+                onSet(
+                  `edelay:${longerId}`,
+                  v ? { type: 'event.delay', eventId: longerId, minutes: v } : null,
+                )
+              }
+            />
+          )}
+        </div>
+        <form
+          className="grid gap-2 rounded-2xl bg-white/5 p-3"
+          aria-label="Add an experience"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const title = addTitle.trim();
+            if (!title || !addAfter) return;
+            onSet('add:experience', {
+              type: 'experience.add',
+              afterEventId: addAfter,
+              title: title.slice(0, 120),
+              durationMin: addMin,
+            });
+          }}
+        >
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <Plus className="size-4 text-mint" aria-hidden /> Add an experience
+          </div>
+          <label className="text-xs text-ink-300">
+            What
+            <input
+              className="mt-1 h-11 w-full rounded-xl border border-white/10 bg-ink-800 px-3 text-sm"
+              value={addTitle}
+              maxLength={120}
+              placeholder="Lassi at Lassiwala"
+              onChange={(e) => setAddTitle(e.target.value)}
+            />
+          </label>
+          <label className="text-xs text-ink-300">
+            After
+            <select
+              className="mt-1 h-11 w-full rounded-xl border border-white/10 bg-ink-800 px-3 text-sm"
+              value={addAfter}
+              onChange={(e) => setAddAfter(e.target.value)}
+            >
+              {stops.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Slider
+            id="wf-add-min"
+            label="For"
+            min={15}
+            max={240}
+            step={15}
+            value={addMin}
+            format={(v) => `${v} min`}
+            onChange={setAddMin}
+          />
+          <div className="flex gap-2">
+            <Button type="submit" size="sm" variant="secondary" disabled={!addTitle.trim()}>
+              Try it
+            </Button>
+            {added && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => onSet('add:experience', null)}
+              >
+                Remove
+              </Button>
+            )}
+          </div>
+          <p className="text-xs text-ink-400">
+            Only in this what-if: see what it pushes back before adding it to the plan.
+          </p>
+        </form>
         {inbound && (
           <div className="rounded-2xl bg-white/5 p-3">
             <div className="flex items-center gap-2 text-sm font-medium">
@@ -471,8 +631,14 @@ export function WhatIf({
             )}
             {repair && (
               <p className="text-xs text-ink-400">
-                Checked {repair.evaluated} combinations. Repairs never cancel bookings or touch
-                protected stops.
+                {`Checked ${repair.evaluated} combinations` +
+                  (repair.exhaustive === false
+                    ? ' (large plans are searched by fewest changes first)'
+                    : '') +
+                  (repair.searchedBy === 'ortools-cp-sat'
+                    ? '; the best repair came from the OR-Tools solver and was re-checked by the engine'
+                    : '') +
+                  '. Repairs never cancel bookings or touch protected stops.'}
               </p>
             )}
           </div>

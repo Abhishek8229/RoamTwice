@@ -53,7 +53,13 @@ export function createAuth(env: Env, db: Db, mailer: Mailer) {
       // The API sets x-forwarded-for from Fastify's trusted proxy resolution before calling the handler.
       ipAddress: { ipAddressHeaders: ['x-forwarded-for'] },
     },
-    rateLimit: { enabled: env.NODE_ENV !== 'test', window: 60, max: 30 },
+    rateLimit: {
+      enabled: env.NODE_ENV !== 'test',
+      window: 60,
+      max: 30,
+      // Reading the current session is not a credential attempt; see the route limit in server.ts.
+      customRules: { '/get-session': { window: 60, max: 600 } },
+    },
   });
 }
 

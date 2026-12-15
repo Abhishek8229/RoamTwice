@@ -119,6 +119,8 @@ resource "aws_ecs_task_definition" "api" {
     portMappings           = [{ name = "api", containerPort = 4000, protocol = "tcp", appProtocol = "http" }]
     environment = concat(local.common_env, [
       { name = "API_PORT", value = "4000" },
+      # Proxies whose X-Forwarded-For entries are trusted: the ALB, plus CloudFront when enabled.
+      { name = "TRUST_PROXY_HOPS", value = local.cdn_enabled ? "2" : "1" },
       { name = "NEXT_PUBLIC_APP_URL", value = local.app_url },
       { name = "AUTH_REQUIRE_EMAIL_VERIFICATION", value = "true" },
       { name = "SMTP_HOST", value = local.smtp_host },
@@ -126,6 +128,7 @@ resource "aws_ecs_task_definition" "api" {
       { name = "SMTP_SECURE", value = "false" },
       { name = "MAIL_FROM", value = var.mail_from },
       { name = "WEATHER_MODE", value = "fixture" },
+      { name = "MODERATOR_EMAILS", value = var.moderator_emails },
       { name = "OPTIMIZER_URL", value = var.services.optimizer.desired_count > 0 ? "http://optimizer:8090" : "" },
     ])
     secrets = [for k in ["DATABASE_URL", "REDIS_URL", "BETTER_AUTH_SECRET", "APP_ENCRYPTION_KEY", "METRICS_TOKEN", "SMTP_USER", "SMTP_PASSWORD"] : local.secret[k]]
