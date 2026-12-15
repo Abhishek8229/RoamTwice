@@ -6,7 +6,8 @@ import {
   type LngLat,
   type PlanDocument,
 } from '@roamtwice/domain';
-import { haversine } from '@roamtwice/simulation';
+import type { Crop } from './crop';
+import { buildReplay, type ReplayStop, type SegmentBasis } from './replay';
 
 /**
  * Travel Wrapped (F11). A recap distinguishes recorded facts (check-ins, payments) from planned
@@ -23,6 +24,16 @@ export interface Stat {
   readonly basis: 'recorded' | 'planned' | 'estimated';
 }
 
+export interface RouteLine {
+  readonly coordinates: readonly LngLat[];
+  readonly color: string;
+  /** Path shape is approximate. Stories saved before `basis` existed dash on this instead. */
+  readonly estimate: boolean;
+  /** Recorded legs are drawn solid; planned legs dashed and labelled as planned. */
+  readonly basis?: SegmentBasis;
+  readonly label?: string;
+}
+
 export interface Slide {
   readonly id: string;
   readonly kind: SlideKind;
@@ -30,11 +41,15 @@ export interface Slide {
   readonly caption: string;
   readonly title?: string;
   readonly stats?: readonly Stat[];
-  readonly lines?: readonly { coordinates: readonly LngLat[]; color: string; estimate: boolean }[];
+  readonly lines?: readonly RouteLine[];
+  /** Route replay stops (never private places). */
+  readonly stops?: readonly ReplayStop[];
   readonly items?: readonly string[];
   /** Upload ID of a user-approved photo (owner's own uploads only). */
   readonly photoId?: string;
   readonly alt?: string;
+  /** Photo scenes only: focal point and zoom, applied identically in preview and video. */
+  readonly crop?: Crop;
 }
 
 export interface Story {
@@ -43,6 +58,8 @@ export interface Story {
   readonly subtitle: string;
   readonly slides: readonly Slide[];
   readonly durationsSec: Readonly<Record<SlideKind, number>>;
+  /** Owner's presentation choices, stored with the story so the video matches the preview. */
+  readonly presentation?: { readonly reducedMotion: boolean };
 }
 
 export interface ActualRecord {
@@ -83,29 +100,17 @@ export function buildRecap(input: RecapInput): Story {
   const zone = doc.zone;
   const first = doc.days[0];
   const last = doc.days[doc.days.length - 1];
-  const routeLines: { coordinates: readonly LngLat[]; color: string; estimate: boolean }[] = [];
-  let meters = 0;
-  for (const e of mine) {
-    if (!e.routeId) continue;
-    const r = doc.routes.find((x) => x.id === e.routeId);
-    if (!r) continue;
-    let m = 0;
-    for (let i = 1; i < r.coordinates.length; i++)
-      m += haversine(r.coordinates[i - 1]!, r.coordinates[i]!);
-    meters += m;
-    routeLines.push({
-      coordinates: r.coordinates,
-      color:
-        r.mode === 'train'
-          ? '#ffc145'
-          : r.mode === 'walk'
-            ? '#e6ebf6'
-            : r.mode === 'bus'
-              ? '#5aa9ff'
-              : '#4ad6a7',
-      estimate: r.geometrySource !== 'osm',
-    });
-  }
+  // Route replay: private places (homes) and legs touching them are excluded here, at the source.
+  const replay = buildReplay({ doc, result, travelerId, actuals: input.actuals });
+  const meters = replay.meters;
+  const routeLines: RouteLine[] = replay.segments.map((s) => ({
+    coordinates: s.coordinates,
+    color: s.color,
+    estimate: s.estimate,
+    basis: s.basis,
+    label: s.label,
+  }));
+  const recordedLegs = replay.segments.filter((s) => s.basis === 'recorded').length;
   const cities = new Set(
     doc.places
       .filter((p) => !p.private && mine.some((e) => e.placeId === p.id || e.toPlaceId === p.id))
@@ -139,6 +144,12 @@ export function buildRecap(input: RecapInput): Story {
       include: routeLines.length > 0,
       caption: `${(meters / 1000).toFixed(0)} km across ${cities.size} places`,
       lines: routeLines,
+      stops: replay.stops,
+      // Text alternative for the replay, read out in the editor and preview.
+      items: [
+        `${recordedLegs} of ${routeLines.length} legs recorded; the rest are planned`,
+        ...routeLines.map((l) => l.label!),
+      ],
     },
     {
       id: 'stats',

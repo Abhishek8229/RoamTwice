@@ -7,7 +7,14 @@ import { resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { GlobalFonts, createCanvas, loadImage } from '@napi-rs/canvas';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { drawFrame, totalFrames, type Ctx2D, type Story } from '@roamtwice/story';
+import {
+  drawFrame,
+  isReducedMotion,
+  totalFrames,
+  withoutLegacyRoute,
+  type Ctx2D,
+  type Story,
+} from '@roamtwice/story';
 
 const require = createRequire(import.meta.url);
 const FONT_DIR = resolve(import.meta.dirname, '../assets/fonts');
@@ -68,7 +75,10 @@ export async function renderVideo(
     const img = await loadImage(Buffer.from(await obj.Body!.transformToByteArray()));
     images[id] = { width: img.width, height: img.height, image: img };
   }
-  const frames = totalFrames(job.story, fps);
+  // Stories saved before the private-place filter lose their unfiltered route legs.
+  const story = withoutLegacyRoute(job.story);
+  const frames = totalFrames(story, fps);
+  const reducedMotion = isReducedMotion(story);
   const ffmpegPath: string = require('ffmpeg-static');
   // MP4 with faststart needs a seekable output, so ffmpeg writes a temp file.
   const outFile = join(tmpdir(), `roamtwice-render-${randomUUID()}.mp4`);
@@ -127,7 +137,15 @@ export async function renderVideo(
       }
       await opts.onProgress(Math.round((f / frames) * 95));
     }
-    drawFrame(ctx, job.story, f, { width: W, height: H, fps, fontFamily: 'Noto Sans', images });
+    drawFrame(ctx, story, f, {
+      width: W,
+      height: H,
+      fps,
+      fontFamily: 'Noto Sans',
+      images,
+      // The owner's reduced-motion choice is stored with the story; crops are applied per slide.
+      reducedMotion,
+    });
     const px = canvas.getContext('2d').getImageData(0, 0, W, H).data;
     const raw = Buffer.from(px.buffer, px.byteOffset, px.byteLength);
     if (!ff.stdin.write(raw)) await new Promise((r) => ff.stdin.once('drain', r));
