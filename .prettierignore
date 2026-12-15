@@ -5,6 +5,8 @@ dist
 coverage
 .turbo
 docs/BUILD_BRIEF.md
+# The owner's original copy of the brief (identical to BUILD_BRIEF.md) is kept verbatim.
+docs/RoamTwice-Master-Build-Brief.md
 packages/db/src/generated
 packages/db/prisma/migrations
 apps/web/public/geo

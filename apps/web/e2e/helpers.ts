@@ -1,4 +1,4 @@
-import type { APIRequestContext, BrowserContext } from '@playwright/test';
+import type { APIRequestContext, APIResponse, BrowserContext } from '@playwright/test';
 
 const MAILPIT = process.env.MAILPIT_URL ?? 'http://localhost:58025';
 
@@ -10,19 +10,34 @@ export async function signUpVerified(
   const email = `${name.toLowerCase()}-${Date.now()}-${Math.floor(Math.random() * 1e4)}@example.test`;
   const password = 'correct-horse-battery-staple';
   const req = context.request;
-  const r = await req.post('/api/auth/sign-up/email', {
-    data: { name, email, password },
-    headers: { origin: 'http://localhost:3000' },
-  });
+  // Auth endpoints are rate limited per IP (every test runs from 127.0.0.1); wait out a 429 rather than disabling the limit.
+  const r = await politely(() =>
+    req.post('/api/auth/sign-up/email', {
+      data: { name, email, password },
+      headers: { origin: 'http://localhost:3000' },
+    }),
+  );
   if (!r.ok()) throw new Error(`sign-up failed: ${r.status()} ${await r.text()}`);
   const link = await waitForLink(req, email);
   await req.get(link, { maxRedirects: 0 }).catch(() => undefined);
-  const s = await req.post('/api/auth/sign-in/email', {
-    data: { email, password },
-    headers: { origin: 'http://localhost:3000' },
-  });
+  const s = await politely(() =>
+    req.post('/api/auth/sign-in/email', {
+      data: { email, password },
+      headers: { origin: 'http://localhost:3000' },
+    }),
+  );
   if (!s.ok()) throw new Error(`sign-in failed: ${s.status()} ${await s.text()}`);
   return { email };
+}
+
+/** Retry a request that was rate limited, honouring the server's retry hint. */
+export async function politely(send: () => Promise<APIResponse>): Promise<APIResponse> {
+  for (let i = 0; ; i++) {
+    const r = await send();
+    if (r.status() !== 429 || i >= 6) return r;
+    const hint = Number(r.headers()['x-retry-after'] ?? r.headers()['retry-after'] ?? 5);
+    await new Promise((res) => setTimeout(res, (Math.min(Math.max(hint, 1), 30) + 0.5) * 1000));
+  }
 }
 
 async function waitForLink(req: APIRequestContext, email: string): Promise<string> {

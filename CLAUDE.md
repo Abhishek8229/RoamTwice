@@ -8,7 +8,7 @@ change one assumption, compare a repair and decide together. The full build cont
 
 | Task                                                           | Command                                                           |
 | -------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Check prerequisites                                            | `pnpm doctor`                                                     |
+| Check prerequisites                                            | `pnpm run doctor` (bare `pnpm doctor` is pnpm's own check)        |
 | Install                                                        | `pnpm install --frozen-lockfile`                                  |
 | Local services (Postgres+PostGIS+pgvector, Redis, S3, Mailpit) | `pnpm infra:up` / `pnpm infra:down`                               |
 | Migrate / seed                                                 | `pnpm db:migrate` then `pnpm db:seed`                             |

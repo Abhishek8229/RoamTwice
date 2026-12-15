@@ -38,6 +38,13 @@ export default defineConfig({
       cwd: '../..',
     },
     {
+      // Recap rendering, stress runs and outbox fan-out need the job worker (same build CI ships).
+      command: 'pnpm --filter @roamtwice/worker start',
+      wait: { stdout: /worker started/ },
+      timeout: 120_000,
+      cwd: '../..',
+    },
+    {
       command: 'pnpm --filter @roamtwice/web start',
       url: 'http://localhost:3000',
       reuseExistingServer: reuse,
