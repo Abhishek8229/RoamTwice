@@ -1,0 +1,106 @@
+name: Deploy (owner-gated)
+
+# Manual only. Nothing runs unless the owner (1) sets the repository variable DEPLOY_ENABLED=true,
+# (2) creates the GitHub environment named below with required reviewers, and (3) sets the
+# environment variables listed in docs/AWS_DEPLOYMENT.md. Authentication is GitHub OIDC: no
+# long-lived AWS keys exist in this repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment (and Terraform environment) to deploy
+        type: choice
+        options: [staging, production]
+        default: staging
+      ref:
+        description: Commit SHA to deploy (must have a green CI run)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write # OIDC token for sts:AssumeRoleWithWebIdentity
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      CLUSTER: ${{ vars.ECS_CLUSTER }}
+      TAG: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Require a green CI run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh api "repos/${{ github.repository }}/commits/${{ inputs.ref }}/check-runs" \
+            --jq '[.check_runs[] | select(.name=="verify" or .name=="images" or .name=="infra") | .conclusion] | unique | join(",")')
+          echo "CI conclusions: $state"
+          [ "$state" = "success" ] || { echo "CI is not green for ${{ inputs.ref }}"; exit 1; }
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: roamtwice-deploy-${{ github.run_id }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push images (immutable tag = commit SHA)
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          for t in api worker web migrate; do
+            docker buildx build --target "$t" --push \
+              --build-arg API_INTERNAL_URL=http://api:4000 \
+              -t "$REGISTRY/roamtwice/$t:$TAG" .
+          done
+          docker buildx build --push -t "$REGISTRY/roamtwice/optimizer:$TAG" services/optimizer
+
+      - name: Run database migrations (one-off task, waits for exit code)
+        run: |
+          family="roamtwice-${{ inputs.environment }}-migrate"
+          td=$(aws ecs describe-task-definition --task-definition "$family" --query taskDefinition)
+          new=$(echo "$td" | jq --arg img "${{ steps.ecr.outputs.registry }}/roamtwice/migrate:$TAG" \
+            '.containerDefinitions[0].image=$img | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, requiresCompatibilities, cpu, memory, runtimePlatform}')
+          arn=$(aws ecs register-task-definition --cli-input-json "$new" --query taskDefinition.taskDefinitionArn --output text)
+          task=$(aws ecs run-task --cluster "$CLUSTER" --launch-type FARGATE --task-definition "$arn" \
+            --network-configuration "awsvpcConfiguration={subnets=[${{ vars.PRIVATE_SUBNET_IDS }}],securityGroups=[${{ vars.TASK_SECURITY_GROUP_ID }}],assignPublicIp=DISABLED}" \
+            --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$task"
+          code=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" --query 'tasks[0].containers[0].exitCode' --output text)
+          echo "migration exit code: $code"
+          [ "$code" = "0" ]
+
+      - name: Roll services (circuit breaker rolls back failed deployments)
+        run: |
+          for svc in api worker web optimizer; do
+            family="roamtwice-${{ inputs.environment }}-$svc"
+            td=$(aws ecs describe-task-definition --task-definition "$family" --query taskDefinition)
+            new=$(echo "$td" | jq --arg img "${{ steps.ecr.outputs.registry }}/roamtwice/$svc:$TAG" \
+              '.containerDefinitions[0].image=$img | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, requiresCompatibilities, cpu, memory, runtimePlatform, volumes}')
+            arn=$(aws ecs register-task-definition --cli-input-json "$new" --query taskDefinition.taskDefinitionArn --output text)
+            aws ecs update-service --cluster "$CLUSTER" --service "$svc" --task-definition "$arn" >/dev/null
+          done
+          aws ecs wait services-stable --cluster "$CLUSTER" --services api web worker
+
+      - name: Smoke the deployed origin
+        run: |
+          curl -fsS "https://${{ vars.APP_DOMAIN }}/api/v1/health/ready"
+          curl -fsS "https://${{ vars.APP_DOMAIN }}/play/jaipur" -o /dev/null

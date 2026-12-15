@@ -29,6 +29,8 @@
     "format:check": "prettier --check .",
     "secrets:scan": "node scripts/scan-secrets.mjs",
     "verify": "node scripts/verify.mjs",
+    "rehearse:restore": "node scripts/rehearse-restore.mjs",
+    "cost:worksheet": "node scripts/cost/worksheet.mjs",
     "geodata": "node scripts/geodata/build.mjs"
   },
   "devDependencies": {
