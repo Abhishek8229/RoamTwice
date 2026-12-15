@@ -26,6 +26,7 @@ import { scenarioFromActuals, type ScheduledEvent } from '@roamtwice/domain';
 import { Badge, Button, Card, Slider, Spinner } from '@/components/ui/primitives';
 import { toast } from '@/components/ui/Toast';
 import { PreferenceSuggestions, type PrefSuggestion } from '@/components/PreferenceSuggestions';
+import { MyRecords } from '@/components/travel/MyRecords';
 import { api, ApiError, newId } from '@/lib/api';
 import { useSession } from '@/lib/auth-client';
 import { clock, dateLabel, dur, inr, relativeMinutes } from '@/lib/format';
@@ -232,13 +233,20 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
   const [newItem, setNewItem] = useState('');
   const replan = useMemo(() => {
     if (!ev || !me) return { dayId: null, behindMin: 0, scenario: [], reasons: [] };
+    // A correction replaces the time of the record it corrects; the original stays for the history.
+    const mineRecorded = (pack?.actuals ?? []).filter((a) => a.travelerId === me);
+    const fixes = new Map(
+      mineRecorded
+        .filter((a) => a.type === 'correction')
+        .map((a) => [String((a.payload as { corrects?: string }).corrects ?? ''), a.observedAt]),
+    );
     const recorded = [
-      ...(pack?.actuals ?? [])
-        .filter((a) => a.travelerId === me)
+      ...mineRecorded
+        .filter((a) => a.type !== 'correction')
         .map((a) => ({
           type: a.type,
           eventId: a.eventId,
-          observedAt: a.observedAt,
+          observedAt: (a.id && fixes.get(a.id)) || a.observedAt,
           minutes: typeof a.payload.minutes === 'number' ? a.payload.minutes : null,
         })),
       ...queue
@@ -912,6 +920,17 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
             ))}
           </ol>
         </section>
+
+        {me && (
+          <MyRecords
+            tripId={tripId}
+            travelerId={me}
+            zone={zone}
+            online={online}
+            onCorrected={() => void fetchPack()}
+            titleOf={(id) => pack.document.events.find((e) => e.id === id)?.title ?? 'the trip'}
+          />
+        )}
 
         {(now > tripEnd || myRecords > 0) && (
           <Card className="!border-black/10 !bg-white text-ink-950 print:hidden">

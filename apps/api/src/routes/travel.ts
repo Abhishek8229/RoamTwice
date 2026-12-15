@@ -80,6 +80,7 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
       document: sanitizeDocFor(doc, m.travelerId),
       evaluation: evaluateFor(doc, priv, m.travelerId),
       actuals: actuals.map((a) => ({
+        id: a.id,
         clientId: a.clientId,
         travelerId: a.travelerId,
         type: a.type,

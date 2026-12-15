@@ -33,6 +33,8 @@ export interface OfflinePack {
   document: import('@roamtwice/domain').PlanDocument;
   evaluation: import('./trip').Evaluation;
   actuals: {
+    /** Server id (absent in packs saved before corrections were supported). */
+    id?: string;
     clientId: string;
     travelerId: string;
     type: string;
