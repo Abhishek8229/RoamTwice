@@ -3,6 +3,8 @@ import { errors } from '@roamtwice/contracts';
 import { randomUUID } from 'node:crypto';
 import { requireUser, type AppDeps } from '../context';
 import { requireMember } from '../lib/access';
+import { extractPdfText } from '../lib/pdf-text';
+import { safeFetch, UnsafeUrlError } from '../lib/safe-fetch';
 
 /** Private uploads (booking confirmations, photos). Signature, type and size are validated on confirm. */
 const ALLOWED: Record<string, { max: number; magic: (b: Buffer) => boolean }> = {
@@ -28,6 +30,79 @@ const ALLOWED: Record<string, { max: number; magic: (b: Buffer) => boolean }> = 
 
 export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
   const { db } = deps;
+
+  /** Validate stored bytes, extract proposed fields and flag duplicates (shared by file and link imports). */
+  async function finalizeUpload(
+    userId: string,
+    up: { id: string; mime: string; objectKey: string; tripId: string | null },
+    body: Buffer,
+  ) {
+    const user = { id: userId };
+    const rule = ALLOWED[up.mime]!;
+    const ok = body.length <= rule.max && rule.magic(body);
+    if (!ok) {
+      await deps.storage.remove(up.objectKey).catch(() => undefined);
+      await db.upload.update({
+        where: { id: up.id },
+        data: { status: 'rejected', deletedAt: new Date() },
+      });
+      throw errors.badRequest('The file content does not match its type. It was discarded.');
+    }
+    // Text confirmations get a conservative extraction; every money/date/passenger field must be confirmed by the traveler.
+    let extracted: ReturnType<typeof extractFromText>;
+    if (up.mime === 'text/plain')
+      extracted = extractFromText(body.toString('utf8').slice(0, 20000));
+    else if (up.mime === 'application/pdf') {
+      try {
+        const { text } = await extractPdfText(body);
+        extracted = text.trim()
+          ? extractFromText(text.slice(0, 20000))
+          : {
+              fields: [],
+              note: 'This PDF has no text layer (it may be a scan). Enter the details from it below.',
+            };
+      } catch {
+        extracted = {
+          fields: [],
+          note: 'The PDF could not be read safely. Enter the details from it below.',
+        };
+      }
+    } else
+      extracted = {
+        fields: [],
+        note: 'Text is not read from photos. Enter the details from the image below.',
+      };
+    // Duplicate bookings: the same reference already imported by this traveler into this trip.
+    const ref = (extracted.fields as { field: string; value: string }[]).find(
+      (f) => f.field === 'bookingReference',
+    )?.value;
+    let duplicateOf: string | null = null;
+    if (ref && up.tripId) {
+      const others = await db.upload.findMany({
+        where: {
+          tripId: up.tripId,
+          ownerId: user.id,
+          purpose: 'booking',
+          status: 'ready',
+          deletedAt: null,
+          NOT: { id: up.id },
+        },
+        select: { id: true, extracted: true },
+      });
+      duplicateOf =
+        others.find((o) =>
+          (
+            (o.extracted as { fields?: { field: string; value: string }[] } | null)?.fields ?? []
+          ).some((f) => f.field === 'bookingReference' && f.value === ref),
+        )?.id ?? null;
+    }
+    const stored = { ...extracted, duplicateOf };
+    await db.upload.update({
+      where: { id: up.id },
+      data: { status: 'ready', bytes: body.length, extracted: stored },
+    });
+    return { uploadId: up.id, status: 'ready', extracted: stored };
+  }
 
   app.post(
     '/api/v1/trips/:tripId/uploads/intent',
@@ -113,55 +188,76 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
     } catch {
       throw errors.badRequest('Upload not received yet — retry the upload');
     }
-    const rule = ALLOWED[up.mime]!;
-    const ok = body.length <= rule.max && rule.magic(body);
-    if (!ok) {
-      await deps.storage.remove(up.objectKey).catch(() => undefined);
-      await db.upload.update({
-        where: { id: up.id },
-        data: { status: 'rejected', deletedAt: new Date() },
-      });
-      throw errors.badRequest('The file content does not match its type. It was discarded.');
-    }
-    // Text confirmations get a conservative extraction; every money/date/passenger field must be confirmed by the traveler.
-    const extracted =
-      up.mime === 'text/plain'
-        ? extractFromText(body.toString('utf8').slice(0, 20000))
-        : {
-            fields: [],
-            note: 'Automatic extraction is not available for this file type. Enter the details manually.',
-          };
-    // Duplicate bookings: the same reference already imported by this traveler into this trip.
-    const ref = (extracted.fields as { field: string; value: string }[]).find(
-      (f) => f.field === 'bookingReference',
-    )?.value;
-    let duplicateOf: string | null = null;
-    if (ref && up.tripId) {
-      const others = await db.upload.findMany({
-        where: {
-          tripId: up.tripId,
-          ownerId: user.id,
-          purpose: 'booking',
-          status: 'ready',
-          deletedAt: null,
-          NOT: { id: up.id },
-        },
-        select: { id: true, extracted: true },
-      });
-      duplicateOf =
-        others.find((o) =>
-          (
-            (o.extracted as { fields?: { field: string; value: string }[] } | null)?.fields ?? []
-          ).some((f) => f.field === 'bookingReference' && f.value === ref),
-        )?.id ?? null;
-    }
-    const stored = { ...extracted, duplicateOf };
-    await db.upload.update({
-      where: { id: up.id },
-      data: { status: 'ready', bytes: body.length, extracted: stored },
-    });
-    return { uploadId: up.id, status: 'ready', extracted: stored };
+    return finalizeUpload(user.id, up, body);
   });
+
+  /**
+   * Import from a shared link (F01). Social networks that do not permit fetching are not
+   * contacted: the traveler pastes the caption instead. Other links are fetched through
+   * safeFetch (public addresses only, byte/time caps), reduced to text, stored as a private
+   * text upload and reviewed exactly like a pasted confirmation.
+   */
+  app.post(
+    '/api/v1/trips/:tripId/imports/url',
+    { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
+    async (req, reply) => {
+      const user = await requireUser(deps, req);
+      const { tripId } = req.params as { tripId: string };
+      await requireMember(db, tripId, user.id, 'editor');
+      const { url } = (req.body ?? {}) as { url?: string };
+      if (!url || url.length > 2000) throw errors.badRequest('Paste a link');
+      let host = '';
+      try {
+        host = new URL(url).hostname.toLowerCase();
+      } catch {
+        throw errors.badRequest('That is not a valid link');
+      }
+      if (RESTRICTED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`)))
+        return reply.send({
+          restricted: true,
+          message: `${host} does not allow other apps to read its posts. Open the post, copy its caption or the booking text, and paste it below instead.`,
+        });
+      let page;
+      try {
+        page = await safeFetch(url);
+      } catch (err) {
+        throw errors.badRequest(
+          err instanceof UnsafeUrlError
+            ? err.message
+            : 'The site could not be reached. Paste the text from the page instead.',
+        );
+      }
+      if (page.status >= 400)
+        throw errors.badRequest(
+          `The site answered ${page.status}. If it needs a login, paste the text from the page instead.`,
+        );
+      if (!/text\/(html|plain)/i.test(page.contentType))
+        throw errors.badRequest(
+          'That link is not a web page. Download the file and upload it instead.',
+        );
+      const { title, text } = pageText(page.body.toString('utf8'), page.contentType);
+      const content = Buffer.from(
+        `Imported from ${page.url}${title ? `\n${title}` : ''}\n\n${text}`.slice(0, 200_000),
+        'utf8',
+      );
+      const objectKey = `uploads/${tripId}/${randomUUID()}`;
+      await deps.storage.put(objectKey, content, 'text/plain');
+      const up = await db.upload.create({
+        data: {
+          tripId,
+          ownerId: user.id,
+          objectKey,
+          purpose: 'booking',
+          mime: 'text/plain',
+          bytes: content.length,
+        },
+      });
+      const out = await finalizeUpload(user.id, up, content);
+      return reply
+        .status(201)
+        .send({ ...out, source: { url: page.url, title, truncated: page.truncated } });
+    },
+  );
 
   app.get('/api/v1/uploads/:uploadId', async (req) => {
     const user = await requireUser(deps, req);
@@ -268,4 +364,49 @@ export function extractFromText(text: string) {
     fields,
     note: 'Review every field. Nothing is added to your plan until you confirm it.',
   };
+}
+
+/** Hosts whose terms or technical measures do not allow third-party reading of posts. */
+const RESTRICTED_HOSTS = [
+  'instagram.com',
+  'facebook.com',
+  'fb.com',
+  'tiktok.com',
+  'x.com',
+  'twitter.com',
+  'threads.net',
+  'linkedin.com',
+  'pinterest.com',
+  'snapchat.com',
+];
+
+/** Reduce an HTML page to its title and readable text (no scripts, styles or markup). */
+export function pageText(raw: string, contentType: string): { title: string; text: string } {
+  if (!/html/i.test(contentType)) return { title: '', text: raw.slice(0, 50_000) };
+  const decode = (s: string) =>
+    s
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+      .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+  const meta = (name: string) =>
+    new RegExp(`<meta[^>]+(?:property|name)=["']${name}["'][^>]*content=["']([^"']*)`, 'i').exec(
+      raw,
+    )?.[1];
+  const title = decode(meta('og:title') ?? /<title[^>]*>([^<]*)/i.exec(raw)?.[1] ?? '').trim();
+  const description = decode(meta('og:description') ?? meta('description') ?? '').trim();
+  const body = decode(
+    raw
+      .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<br\s*\/?>|<\/(p|div|li|h\d|tr)>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+  )
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n')
+    .trim();
+  return { title: title.slice(0, 200), text: `${description}\n${body}`.slice(0, 50_000) };
 }

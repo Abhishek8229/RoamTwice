@@ -317,6 +317,125 @@ describe('itinerary generation (F01)', () => {
     expect(missing.body.error.message).toMatch(/Covered: /);
   });
 });
+describe('conversational edits (F01)', () => {
+  it('previews an instruction as commands and a diff, then applies it as a normal revision', async () => {
+    const u = as(h, await user(h, 'Editor'));
+    const t = (await u.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const url = `/api/v1/trips/${t.tripId}/branches/${t.branchId}`;
+    const pv = await u.post(`${url}/edits/preview`, {
+      instruction: 'add 2 hours to Hawa Mahal and skip the rooftop cafe',
+      baseRevision: 1,
+    });
+    expect(pv.status).toBe(200);
+    expect(pv.body.understood).toHaveLength(2);
+    expect(pv.body.changes.length).toBeGreaterThan(0);
+    // Previewing writes nothing.
+    expect((await u.get(url)).body.revision.number).toBe(1);
+    const commit = await u.post(`${url}/revisions`, {
+      baseRevision: pv.body.baseRevision,
+      message: 'Edit: add 2 hours to Hawa Mahal and skip the rooftop cafe',
+      commands: pv.body.commands,
+    });
+    expect(commit.status).toBe(201);
+    const head = (await u.get(url)).body;
+    expect(head.document.events.some((e: { id: string }) => e.id === 'rooftop-cafe')).toBe(false);
+    // A preview against an old revision is refused with a recovery hint.
+    const stale = await u.post(`${url}/edits/preview`, {
+      instruction: 'skip lunch',
+      baseRevision: 1,
+    });
+    expect(stale.body.error.code).toBe('stale_revision');
+  });
+});
+/** A minimal one-page PDF with a real text layer (Helvetica), built byte-exactly for tests. */
+function makePdf(lines: string[]): Buffer {
+  const esc = (s: string) => s.replace(/[\\()]/g, (m) => `\\${m}`);
+  const stream = `BT /F1 12 Tf 50 750 Td 16 TL ${lines.map((l) => `(${esc(l)}) '`).join(' ')} ET`;
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objs.forEach((o, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+describe('booking imports (F01)', () => {
+  it('reads a PDF confirmation in an isolated worker and proposes fields to confirm', async () => {
+    const u = await user(h, 'Pdf');
+    const api = as(h, u);
+    const t = (await api.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const pdf = makePdf([
+      'IRCTC Electronic Reservation Slip',
+      'PNR: 8401273395   Train 12916 Ashram Express',
+      'Journey date: 14 Feb 2027   Dep 15:50   Journey time 5h 10m',
+      '2 Passengers   Total fare Rs. 1,640.00',
+    ]);
+    const intent = await api.post(`/api/v1/trips/${t.tripId}/uploads/intent`, {
+      mime: 'application/pdf',
+      bytes: pdf.length,
+      purpose: 'booking',
+    });
+    expect(intent.status).toBe(201);
+    const put = await h.app.inject({
+      method: 'PUT',
+      url: `/api/v1/uploads/${intent.body.uploadId}/content`,
+      headers: { cookie: u.cookie, 'content-type': 'application/pdf' },
+      remoteAddress: u.ip,
+      payload: pdf,
+    });
+    expect(put.statusCode).toBe(200);
+    const confirm = await api.post(`/api/v1/uploads/${intent.body.uploadId}/confirm`, {});
+    const fields = Object.fromEntries(
+      confirm.body.extracted.fields.map((f: { field: string; value: string }) => [
+        f.field,
+        f.value,
+      ]),
+    );
+    expect(fields).toMatchObject({
+      bookingReference: '8401273395',
+      departureTime: '15:50',
+      passengers: '2',
+      amount: '1640.00',
+      mode: 'train',
+      durationMin: '310',
+    });
+    // A file that claims to be a PDF but is not is discarded.
+    const fake = Buffer.from('not a pdf at all');
+    const i2 = await api.post(`/api/v1/trips/${t.tripId}/uploads/intent`, {
+      mime: 'application/pdf',
+      bytes: fake.length,
+      purpose: 'booking',
+    });
+    await h.app.inject({
+      method: 'PUT',
+      url: `/api/v1/uploads/${i2.body.uploadId}/content`,
+      headers: { cookie: u.cookie, 'content-type': 'application/pdf' },
+      remoteAddress: u.ip,
+      payload: fake,
+    });
+    const bad = await api.post(`/api/v1/uploads/${i2.body.uploadId}/confirm`, {});
+    expect(bad.status).toBe(400);
+
+    // Shared links: restricted social networks are not contacted; private targets are refused.
+    const insta = await api.post(`/api/v1/trips/${t.tripId}/imports/url`, {
+      url: 'https://www.instagram.com/p/abc123/',
+    });
+    expect(insta.body.restricted).toBe(true);
+    for (const url of ['http://127.0.0.1:4000/api/v1/health/ready', 'http://169.254.169.254/'])
+      expect((await api.post(`/api/v1/trips/${t.tripId}/imports/url`, { url })).status).toBe(400);
+  });
+});
 describe('revisions, stale writes and idempotency (stage 8)', () => {
   it('commits, rejects stale writes with a recovery hint, replays idempotently and restores', async () => {
     const u = await user(h, 'Editor');
