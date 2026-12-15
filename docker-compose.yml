@@ -1,5 +1,5 @@
 # Local dependencies for RoamTwice. `pnpm infra:up` starts the default set and waits for health.
-# Optional profiles: `--profile optimizer`, `--profile observability`, `--profile routing`.
+# Optional profiles: `--profile optimizer`, `--profile observability`.
 name: roamtwice
 
 services:
