@@ -1,6 +1,6 @@
 import type { APIRequestContext, APIResponse, BrowserContext } from '@playwright/test';
 
-const MAILPIT = process.env.MAILPIT_URL ?? 'http://localhost:58025';
+const MAILPIT = process.env.MAILPIT_URL ?? 'http://localhost:28025';
 
 /** Register through the real auth flow: sign-up → verification mail (Mailpit) → verified session in this context. */
 export async function signUpVerified(

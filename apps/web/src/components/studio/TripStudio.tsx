@@ -29,7 +29,7 @@ import { GroupPanel } from './GroupPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { MoneyPanel } from './MoneyPanel';
 import { StressPanel } from './StressPanel';
-import { AddStop } from './AddStop';
+import { AddPanel } from './AddPanel';
 
 type PreviewResponse = RepairView & { previewId: string; disrupted: EngineResult };
 
@@ -111,8 +111,8 @@ export function TripStudio({ tripId }: { tripId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [branchId, socket.status]);
 
-  const commit = async (commands: PlanCommand[], message: string) => {
-    if (!head.data || !branchId) return;
+  const commit = async (commands: PlanCommand[], message: string): Promise<boolean> => {
+    if (!head.data || !branchId) return false;
     setSaving(true);
     try {
       await api(`/api/v1/trips/${tripId}/branches/${branchId}/revisions`, {
@@ -126,6 +126,7 @@ export function TripStudio({ tripId }: { tripId: string }) {
       });
       await qc.invalidateQueries({ queryKey: ['branch', tripId, branchId] });
       toast(`Saved: ${message}`, 'ok');
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.code === 'stale_revision') {
         toast(
@@ -134,6 +135,7 @@ export function TripStudio({ tripId }: { tripId: string }) {
         );
         await head.refetch();
       } else toast((e as Error).message, 'risk');
+      return false;
     } finally {
       setSaving(false);
     }
@@ -373,7 +375,12 @@ export function TripStudio({ tripId }: { tripId: string }) {
                 id: 'add',
                 label: 'Add stop',
                 content: (
-                  <AddStop doc={doc} saving={saving} onAdd={(cmds, msg) => commit(cmds, msg)} />
+                  <AddPanel
+                    tripId={tripId}
+                    doc={doc}
+                    saving={saving}
+                    onAdd={(cmds, msg) => commit(cmds, msg)}
+                  />
                 ),
               },
             ]

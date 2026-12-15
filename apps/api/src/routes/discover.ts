@@ -3,6 +3,8 @@ import { DiscoverSchema } from '@roamtwice/contracts';
 import {
   interpretPrompt,
   OBJECTIVES,
+  toInstant,
+  toLocal,
   rankDestinations,
   type GroupTraveler,
 } from '@roamtwice/domain';
@@ -64,6 +66,23 @@ export function discoverRoutes(app: FastifyInstance, _deps: AppDeps) {
           t.id === o.travelerId ? { ...t, returnDeadline: Date.parse(o.returnDeadline) } : t,
         );
       }
+      // Answers from the intake questions.
+      if (body.returnBy)
+        travelers = travelers.map((t) => {
+          const local = toLocal(t.returnDeadline, GROUP_ZONE);
+          return {
+            ...t,
+            returnDeadline: toInstant(
+              { date: local.date, time: body.returnBy!, zone: GROUP_ZONE },
+              'compatible',
+            ),
+          };
+        });
+      const preferredAvoid =
+        body.avoidHard === false
+          ? Object.fromEntries(travelers.map((t) => [t.id, t.avoidOvernight ?? []]))
+          : null;
+      if (preferredAvoid) travelers = travelers.map((t) => ({ ...t, avoidOvernight: [] }));
       const interests = interpretation.interests.length
         ? interpretation.interests.map((i) => i.value)
         : GROUP_INTERESTS;
@@ -76,6 +95,7 @@ export function discoverRoutes(app: FastifyInstance, _deps: AppDeps) {
             objective,
             zone: GROUP_ZONE,
             budgets: budget ? Object.fromEntries(travelers.map((t) => [t.id, budget])) : undefined,
+            budgetCovers: body.budgetCovers,
           },
           GROUP_CANDIDATES,
         );
@@ -96,7 +116,13 @@ export function discoverRoutes(app: FastifyInstance, _deps: AppDeps) {
           earliestDepart: t.earliestDepart,
           returnDeadline: t.returnDeadline,
           avoidOvernight: t.avoidOvernight ?? [],
+          prefersToAvoidOvernight: preferredAvoid?.[t.id] ?? [],
         })),
+        answers: {
+          returnBy: body.returnBy ?? null,
+          avoidOvernight: body.avoidHard === false ? 'preference' : 'hard',
+          budgetCovers: body.budgetCovers ?? 'door_to_door',
+        },
         candidates: GROUP_CANDIDATES.map((c) => ({
           id: c.id,
           name: c.name,

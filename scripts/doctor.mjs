@@ -78,11 +78,11 @@ if (process.platform === 'win32') {
   const out = version('netsh', ['interface', 'ipv4', 'show', 'excludedportrange', 'protocol=tcp']);
   const ranges = [...(out ?? '').matchAll(/^\s*(\d+)\s+(\d+)/gm)].map((m) => [+m[1], +m[2]]);
   for (const [name, p, envVar] of [
-    ['Postgres', 55432, 'POSTGRES_PORT'],
-    ['Redis', 56379, 'REDIS_PORT'],
-    ['S3 (SeaweedFS)', 38333, 'S3_PORT'],
-    ['Mailpit SMTP', 51025, 'SMTP_PORT'],
-    ['Mailpit UI', 58025, 'MAILPIT_UI_PORT'],
+    ['Postgres', 25432, 'POSTGRES_PORT'],
+    ['Redis', 26379, 'REDIS_PORT'],
+    ['S3 (SeaweedFS)', 28333, 'S3_PORT'],
+    ['Mailpit SMTP', 21025, 'SMTP_PORT'],
+    ['Mailpit UI', 28025, 'MAILPIT_UI_PORT'],
     ['Web', 3000, 'WEB_PORT'],
     ['API', 4000, 'API_PORT'],
   ]) {
@@ -97,10 +97,10 @@ if (process.platform === 'win32') {
 }
 
 for (const [name, p] of [
-  ['Postgres', 55432],
-  ['Redis', 56379],
-  ['S3 (SeaweedFS)', 38333],
-  ['Mailpit SMTP', 51025],
+  ['Postgres', 25432],
+  ['Redis', 26379],
+  ['S3 (SeaweedFS)', 28333],
+  ['Mailpit SMTP', 21025],
 ]) {
   check(`${name} on :${p}`, await port(p), 'pnpm infra:up');
 }

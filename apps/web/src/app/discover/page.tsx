@@ -23,7 +23,13 @@ interface DiscoverResponse {
     earliestDepart: number;
     returnDeadline: number;
     avoidOvernight: string[];
+    prefersToAvoidOvernight?: string[];
   }[];
+  answers?: {
+    returnBy: string | null;
+    avoidOvernight: 'hard' | 'preference';
+    budgetCovers: 'door_to_door' | 'local_only';
+  };
   candidates: {
     id: string;
     name: string;
@@ -51,10 +57,16 @@ const Z = 'Asia/Kolkata';
 function Discover() {
   const params = useSearchParams();
   const prompt = params.get('prompt') ?? undefined;
+  // Answers carried from the intake questions (/plan/new).
+  const returnBy = params.get('returnBy') ?? undefined;
+  const avoidParam = params.get('avoidHard');
+  const avoidHard = avoidParam === null ? undefined : avoidParam === '1';
+  const budgetCovers = (params.get('budgetCovers') ?? undefined) as
+    'door_to_door' | 'local_only' | undefined;
   const [objective, setObjective] = useState<Objective>('most_shared_time');
   const [earlyDeadline, setEarlyDeadline] = useState(false);
   const q = useQuery({
-    queryKey: ['discover', prompt, objective, earlyDeadline],
+    queryKey: ['discover', prompt, objective, earlyDeadline, returnBy, avoidHard, budgetCovers],
     queryFn: () =>
       api<DiscoverResponse>('/api/v1/discover', {
         method: 'POST',
@@ -64,6 +76,9 @@ function Discover() {
           overrides: earlyDeadline
             ? [{ travelerId: 'friend-1', returnDeadline: '2027-02-14T14:30:00.000Z' }]
             : [],
+          returnBy,
+          avoidHard,
+          budgetCovers,
         },
       }),
   });
@@ -115,6 +130,22 @@ function Discover() {
             <h2 className="mb-2 flex items-center gap-2 font-semibold">
               <Users className="size-4" /> Travelers and limits
             </h2>
+            {d.answers &&
+              (d.answers.returnBy ||
+                d.answers.avoidOvernight === 'preference' ||
+                d.answers.budgetCovers === 'local_only') && (
+                <p className="mb-2 rounded-xl bg-white/5 px-3 py-2 text-xs text-ink-300">
+                  From your answers:
+                  {d.answers.returnBy &&
+                    ` everyone home by ${d.answers.returnBy} on their last day ·`}
+                  {d.answers.avoidOvernight === 'preference'
+                    ? ' avoiding overnight travel is a preference, not a rule ·'
+                    : ' overnight limits are hard rules ·'}
+                  {d.answers.budgetCovers === 'local_only'
+                    ? ' budgets cover stay, food and activities (travel extra)'
+                    : ' budgets cover everything door to door'}
+                </p>
+              )}
             <ul className="grid gap-1 sm:grid-cols-2">
               {d.travelers.map((t) => (
                 <li key={t.id} className="text-ink-200">
@@ -126,6 +157,8 @@ function Discover() {
                   </span>
                   {t.avoidOvernight.length > 0 &&
                     ` · avoids overnight ${t.avoidOvernight.join(', ')}`}
+                  {!!t.prefersToAvoidOvernight?.length &&
+                    ` · prefers no overnight ${t.prefersToAvoidOvernight.join(', ')} (allowed)`}
                 </li>
               ))}
             </ul>
@@ -185,7 +218,10 @@ function Discover() {
                           )}
                           {r.fitsAllBudgets === true && (
                             <li className="text-[#9ff0d4]">
-                              • Within everyone’s stated budget (₹8,000)
+                              • Within everyone’s stated budget
+                              {d.answers?.budgetCovers === 'local_only'
+                                ? ' (stay, food and activities)'
+                                : ' (door to door)'}
                             </li>
                           )}
                           {r.unknowns.map((x) => (

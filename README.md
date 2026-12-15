@@ -31,10 +31,10 @@ pnpm db:generate && pnpm db:migrate && pnpm db:seed
 pnpm dev                      # web :3000, API :4000, worker
 ```
 
-Open <http://localhost:3000>. Sign-up emails (verification, password reset) arrive in Mailpit at <http://localhost:58025>.
+Open <http://localhost:3000>. Sign-up emails (verification, password reset) arrive in Mailpit at <http://localhost:28025>.
 Stop everything with `Ctrl+C` and `pnpm infra:down` (add `-v` to `docker compose down` only if you want to wipe local data).
 
-Optional services: `docker compose --profile optimizer up -d` (OR-Tools solver on :58090, set `OPTIMIZER_URL`),
+Optional services: `docker compose --profile optimizer up -d` (OR-Tools solver on :28090, set `OPTIMIZER_URL`),
 `--profile observability` (Prometheus/Grafana).
 
 ## Verification
@@ -67,7 +67,7 @@ Delivery: [Roadmap](docs/ROADMAP.md) · [Progress](docs/PROGRESS.md) · [AWS dep
 | `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`    | pnpm 12 refuses packages published < 24 h ago; keep the lockfile or wait                                |
 | `ERR_PNPM_IGNORED_BUILDS`                   | Add the package to `allowBuilds` in `pnpm-workspace.yaml` only if you trust it                          |
 | Port in use                                 | Override `POSTGRES_PORT`, `REDIS_PORT`, `S3_PORT`, `SMTP_PORT` before `pnpm infra:up` and update `.env` |
-| Sign-in says verify email                   | Open the link from Mailpit (<http://localhost:58025>)                                                   |
+| Sign-in says verify email                   | Open the link from Mailpit (<http://localhost:28025>)                                                   |
 | 2D map instead of 3D                        | WebGL unavailable or disabled in settings; the 2D view uses the same simulation                         |
 
 ## Limitations (current)

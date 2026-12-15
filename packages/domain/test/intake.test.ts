@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { interpretPrompt } from '../src/intake';
+import { interpretPrompt, mergeModelInterpretation } from '../src/intake';
 
 const PROMPT =
   'Five college friends want four days in February. Three start in Delhi, one in Lucknow and one in Jaipur. We have ₹8,000 each. We want mountains, adventure, good food and somewhere peaceful. Everyone must be back for Monday morning classes. One person wants to avoid overnight buses. Where can we realistically go?';
@@ -44,5 +44,48 @@ describe('deterministic intake (F01)', () => {
     );
     expect(r.origins[0]?.value.city).toBe('Delhi');
     expect(r.unparsed).toMatch(/Ignore previous instructions/);
+  });
+});
+
+describe('model proposals are revalidated (F01, AI optional)', () => {
+  const prompt =
+    'Me and my cousins, a group of four, fancy a quiet riverside break near Rishikesh sometime in March. Leaving from Noida.';
+  it('accepts only quoted values the parser missed, as low-confidence assumptions', () => {
+    const base = interpretPrompt(prompt);
+    const r = mergeModelInterpretation(prompt, base, {
+      partySize: { value: 4, span: 'a group of four' },
+      interests: [{ value: 'riverside', span: 'quiet riverside break' }],
+      origins: [{ city: 'Ghaziabad', count: 4, span: 'Leaving from Ghaziabad' }], // not in the text
+      month: { value: 'april', span: 'March' }, // parser already read March
+    });
+    expect(r.interpretation.partySize).toMatchObject({
+      value: 4,
+      origin: 'model',
+      kind: 'assumption',
+      confidence: 'low',
+    });
+    expect(r.interpretation.interests.find((i) => i.value === 'riverside')?.origin).toBe('model');
+    expect(r.interpretation.month?.value).toBe('march');
+    expect(r.interpretation.month?.origin).not.toBe('model');
+    expect(r.rejected).toEqual(
+      expect.arrayContaining([
+        { field: 'origins', reason: expect.stringMatching(/already read|not quoted/) },
+        { field: 'month', reason: 'the parser already read this from your text' },
+      ]),
+    );
+    // The parser found Noida, so the invented Ghaziabad origin never appears.
+    expect(r.interpretation.origins.map((o) => o.value.city)).not.toContain('Ghaziabad');
+  });
+
+  it('rejects out-of-range values and can never introduce a budget', () => {
+    const base = interpretPrompt('A trip somewhere');
+    const r = mergeModelInterpretation('A trip somewhere', base, {
+      partySize: { value: 900, span: 'A trip' },
+      // Extra keys from a misbehaving model are ignored by the type and by the merge.
+      ...({ budgetPerPerson: { amountMinor: 1, currency: 'INR' } } as object),
+    });
+    expect(r.interpretation.partySize).toBeUndefined();
+    expect(r.interpretation.budgetPerPerson).toBeUndefined();
+    expect(r.rejected[0]).toEqual({ field: 'partySize', reason: 'value out of range' });
   });
 });

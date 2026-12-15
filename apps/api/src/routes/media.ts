@@ -131,11 +131,36 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
             fields: [],
             note: 'Automatic extraction is not available for this file type. Enter the details manually.',
           };
+    // Duplicate bookings: the same reference already imported by this traveler into this trip.
+    const ref = (extracted.fields as { field: string; value: string }[]).find(
+      (f) => f.field === 'bookingReference',
+    )?.value;
+    let duplicateOf: string | null = null;
+    if (ref && up.tripId) {
+      const others = await db.upload.findMany({
+        where: {
+          tripId: up.tripId,
+          ownerId: user.id,
+          purpose: 'booking',
+          status: 'ready',
+          deletedAt: null,
+          NOT: { id: up.id },
+        },
+        select: { id: true, extracted: true },
+      });
+      duplicateOf =
+        others.find((o) =>
+          (
+            (o.extracted as { fields?: { field: string; value: string }[] } | null)?.fields ?? []
+          ).some((f) => f.field === 'bookingReference' && f.value === ref),
+        )?.id ?? null;
+    }
+    const stored = { ...extracted, duplicateOf };
     await db.upload.update({
       where: { id: up.id },
-      data: { status: 'ready', bytes: body.length, extracted },
+      data: { status: 'ready', bytes: body.length, extracted: stored },
     });
-    return { uploadId: up.id, status: 'ready', extracted };
+    return { uploadId: up.id, status: 'ready', extracted: stored };
   });
 
   app.get('/api/v1/uploads/:uploadId', async (req) => {
@@ -217,6 +242,25 @@ export function extractFromText(text: string) {
     fields.push({
       field: 'passengers',
       value: pax[1]!,
+      confidence: 'low',
+      needsConfirmation: true,
+    });
+  const mode = /\b(IRCTC|train|rail|coach\s+[A-Z]\d|berth)\b/i.test(text)
+    ? 'train'
+    : /\b(flight|airlines?|boarding|gate\s+\w+|IndiGo|Air India|Vistara|Akasa)\b/i.test(text)
+      ? 'flight'
+      : /\b(bus|redBus|Volvo|sleeper\s+bus|seat\s+no)\b/i.test(text)
+        ? 'bus'
+        : null;
+  if (mode) fields.push({ field: 'mode', value: mode, confidence: 'low', needsConfirmation: true });
+  const dur =
+    /\b(?:duration|journey time|travel time)[:\s]*(\d{1,2})\s*h(?:ours?|rs?)?\s*(?:(\d{1,2})\s*m(?:in(?:utes?)?)?)?/i.exec(
+      text,
+    );
+  if (dur)
+    fields.push({
+      field: 'durationMin',
+      value: String(Number(dur[1]) * 60 + Number(dur[2] ?? 0)),
       confidence: 'low',
       needsConfirmation: true,
     });

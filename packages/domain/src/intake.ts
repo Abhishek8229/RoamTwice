@@ -8,6 +8,8 @@ export interface Extracted<T> {
   readonly span: string;
   readonly confidence: 'high' | 'medium' | 'low';
   readonly kind: 'hard' | 'soft' | 'assumption';
+  /** Who proposed it. Model proposals are never stronger than an assumption until confirmed. */
+  readonly origin?: 'parser' | 'model';
 }
 
 export interface OriginGroup {
@@ -368,4 +370,151 @@ function normaliseCity(c: string): string {
 
 function capital(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** What a language model may propose. Deliberately has no money, fare or date fields. */
+export interface ModelProposal {
+  readonly partySize?: { value: number; span: string } | null;
+  readonly origins?: readonly { city: string; count: number; span: string }[];
+  readonly durationDays?: { value: number; span: string } | null;
+  readonly month?: { value: string; span: string } | null;
+  readonly destination?: { value: string; span: string } | null;
+  readonly interests?: readonly { value: string; span: string }[];
+  readonly constraints?: readonly { type: string; detail: string; span: string }[];
+}
+
+export interface MergeOutcome {
+  readonly interpretation: Interpretation;
+  readonly accepted: readonly string[];
+  readonly rejected: readonly { field: string; reason: string }[];
+}
+
+const clean = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * Merge a model's proposal into the deterministic interpretation. Deterministic values always win.
+ * A model value is accepted only when it quotes a span that literally occurs in the prompt and the
+ * parser found nothing for that field; accepted values are marked `origin: 'model'`, low confidence
+ * and `assumption`, so the traveler must confirm them. Budgets, fares and dates are never accepted
+ * from a model (the proposal type has no such fields).
+ */
+export function mergeModelInterpretation(
+  prompt: string,
+  base: Interpretation,
+  proposal: ModelProposal,
+): MergeOutcome {
+  const text = clean(prompt);
+  const accepted: string[] = [];
+  const rejected: { field: string; reason: string }[] = [];
+  const quoted = (field: string, span: string | undefined) => {
+    const s = clean(span ?? '');
+    if (s.length < 3 || !text.includes(s)) {
+      rejected.push({ field, reason: 'not quoted from your request' });
+      return false;
+    }
+    return true;
+  };
+  const asModel = <T>(value: T, span: string): Extracted<T> => ({
+    value,
+    span: span.trim(),
+    confidence: 'low',
+    kind: 'assumption',
+    origin: 'model',
+  });
+  const single = <T>(
+    field: string,
+    current: Extracted<T> | undefined,
+    p: { value: T; span: string } | null | undefined,
+    valid: (v: T) => boolean,
+  ): Extracted<T> | undefined => {
+    if (!p) return current;
+    if (current) {
+      if (JSON.stringify(current.value) !== JSON.stringify(p.value))
+        rejected.push({ field, reason: 'the parser already read this from your text' });
+      return current;
+    }
+    if (!valid(p.value)) {
+      rejected.push({ field, reason: 'value out of range' });
+      return current;
+    }
+    if (!quoted(field, p.span)) return current;
+    accepted.push(field);
+    return asModel(p.value, p.span);
+  };
+
+  const partySize = single(
+    'partySize',
+    base.partySize,
+    proposal.partySize,
+    (v) => Number.isInteger(v) && v >= 1 && v <= 50,
+  );
+  const durationDays = single(
+    'durationDays',
+    base.durationDays,
+    proposal.durationDays,
+    (v) => Number.isInteger(v) && v >= 1 && v <= 60,
+  );
+  const month = single('month', base.month, proposal.month, (v) =>
+    MONTHS.includes(String(v).toLowerCase()),
+  );
+  const destination = single(
+    'destination',
+    base.destination,
+    proposal.destination,
+    (v) => typeof v === 'string' && v.length > 1 && v.length <= 60,
+  );
+
+  const origins = [...base.origins];
+  if (proposal.origins?.length) {
+    if (origins.length)
+      rejected.push({ field: 'origins', reason: 'the parser already read this from your text' });
+    else
+      for (const o of proposal.origins) {
+        if (!Number.isInteger(o.count) || o.count < 1 || o.count > 50) {
+          rejected.push({ field: 'origins', reason: 'value out of range' });
+          continue;
+        }
+        if (!quoted('origins', o.span)) continue;
+        origins.push(asModel({ city: o.city.trim().slice(0, 60), count: o.count }, o.span));
+        accepted.push('origins');
+      }
+  }
+
+  const interests = [...base.interests];
+  for (const i of proposal.interests ?? []) {
+    const v = i.value.trim().toLowerCase().slice(0, 40);
+    if (!v || interests.some((x) => x.value === v)) continue;
+    if (!quoted('interests', i.span)) continue;
+    interests.push(asModel(v, i.span));
+    accepted.push('interests');
+  }
+
+  const constraints = [...base.constraints];
+  for (const c of proposal.constraints ?? []) {
+    const type = c.type
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z_]/g, '_')
+      .slice(0, 40);
+    if (!type || constraints.some((x) => x.value.type === type)) continue;
+    if (!quoted('constraints', c.span)) continue;
+    constraints.push(asModel({ type, detail: c.detail.trim().slice(0, 200) }, c.span));
+    accepted.push('constraints');
+  }
+
+  return {
+    interpretation: {
+      ...base,
+      partySize,
+      durationDays,
+      month,
+      destination,
+      origins,
+      interests,
+      constraints,
+      questions: base.questions.filter((q) => !(q.id === 'origins' && origins.length > 0)),
+    },
+    accepted: [...new Set(accepted)],
+    rejected,
+  };
 }

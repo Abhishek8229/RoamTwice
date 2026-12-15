@@ -14,7 +14,7 @@ const EnvSchema = z.object({
   API_PORT: z.coerce.number().int().default(4000),
   NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
   DATABASE_URL: z.string().min(1),
-  REDIS_URL: z.string().min(1).default('redis://localhost:56379'),
+  REDIS_URL: z.string().min(1).default('redis://localhost:26379'),
   BETTER_AUTH_SECRET: z.string().min(32, 'BETTER_AUTH_SECRET must be at least 32 characters'),
   APP_ENCRYPTION_KEY: z
     .string()
@@ -27,7 +27,7 @@ const EnvSchema = z.object({
     .optional()
     .transform((v) => v !== 'false'),
   SMTP_HOST: z.string().default('localhost'),
-  SMTP_PORT: z.coerce.number().int().default(51025),
+  SMTP_PORT: z.coerce.number().int().default(21025),
   SMTP_SECURE: bool,
   SMTP_USER: z.string().optional(),
   SMTP_PASSWORD: z.string().optional(),

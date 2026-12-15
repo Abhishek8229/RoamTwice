@@ -37,13 +37,18 @@ export default defineConfig({
       timeout: 120_000,
       cwd: '../..',
     },
-    {
-      // Recap rendering, stress runs and outbox fan-out need the job worker (same build CI ships).
-      command: 'pnpm --filter @roamtwice/worker start',
-      wait: { stdout: /worker started/ },
-      timeout: 120_000,
-      cwd: '../..',
-    },
+    // Recap rendering, stress runs and outbox fan-out need the job worker (same build CI ships).
+    // E2E_EXTERNAL_WORKER=1 uses an already running worker instead (e.g. the container image).
+    ...(process.env.E2E_EXTERNAL_WORKER
+      ? []
+      : [
+          {
+            command: 'pnpm --filter @roamtwice/worker start',
+            wait: { stdout: /worker started/ },
+            timeout: 120_000,
+            cwd: '../..',
+          },
+        ]),
     {
       command: 'pnpm --filter @roamtwice/web start',
       url: 'http://localhost:3000',

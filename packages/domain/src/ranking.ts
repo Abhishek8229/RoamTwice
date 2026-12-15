@@ -153,6 +153,8 @@ export interface RankRequest {
   readonly zone: string;
   /** Private budgets: only used inside authorised computation; never echoed to other travelers. */
   readonly budgets?: Readonly<Record<string, number>>;
+  /** What the budgets cover. 'local_only' compares them with stay, food and activities, excluding travel. */
+  readonly budgetCovers?: 'door_to_door' | 'local_only';
 }
 
 export function rankDestinations(
@@ -327,12 +329,10 @@ function evaluateCandidate(req: RankRequest, c: DestinationCandidate): RankedDes
     for (const ch of best.choices) {
       const ceiling = req.budgets[ch.travelerId];
       if (ceiling === undefined) continue;
+      const spend =
+        req.budgetCovers === 'local_only' ? c.localCostPerPersonMinor : ch.personalCostMinor;
       affordability[ch.travelerId] =
-        ch.personalCostMinor === null
-          ? 'unknown'
-          : ch.personalCostMinor <= ceiling
-            ? 'within'
-            : 'over';
+        spend === null ? 'unknown' : spend <= ceiling ? 'within' : 'over';
     }
   }
   const values = Object.values(affordability);

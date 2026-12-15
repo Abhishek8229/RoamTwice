@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { Suspense, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowRight, HelpCircle, Lock, Sparkles } from 'lucide-react';
 import { interpretPrompt, type Interpretation } from '@roamtwice/domain';
 import { AppShell, Field, inputClass, PageTitle } from '@/components/AppShell';
@@ -22,11 +22,84 @@ function Intake() {
   const router = useRouter();
   const { data: session } = useSession();
   const [prompt, setPrompt] = useState(params.get('prompt') ?? '');
-  const interp: Interpretation = useMemo(() => interpretPrompt(prompt), [prompt]);
+  const parsed: Interpretation = useMemo(() => interpretPrompt(prompt), [prompt]);
+  const status = useQuery({
+    queryKey: ['intake-status'],
+    queryFn: () =>
+      api<{ model: { available: boolean; provider?: string } }>('/api/v1/intake/status'),
+    enabled: !!session?.user,
+    staleTime: 300_000,
+  });
+  const [refined, setRefined] = useState<{
+    prompt: string;
+    interpretation: Interpretation;
+    note: string;
+  } | null>(null);
+  const refine = useMutation({
+    mutationFn: () =>
+      api<{
+        interpretation: Interpretation;
+        model: { used: boolean; reason?: string; accepted?: string[]; rejected?: unknown[] };
+      }>('/api/v1/intake/interpret', { method: 'POST', json: { prompt } }),
+    onSuccess: (r) =>
+      setRefined({
+        prompt,
+        interpretation: r.interpretation,
+        note: r.model.used
+          ? `The model proposed ${r.model.accepted?.length ?? 0} addition(s) (marked AI) and ${r.model.rejected?.length ?? 0} were discarded because they were not in your words. Confirm before relying on them.`
+          : r.model.reason === 'quota'
+            ? 'Daily AI limit reached. Showing the parser’s reading; everything still works.'
+            : 'The AI service did not answer. Showing the parser’s reading; everything still works.',
+      }),
+    onError: (e: Error) => toast(e.message, 'risk'),
+  });
+  // A refinement applies only to the exact text it was made for.
+  const interp: Interpretation =
+    refined && refined.prompt === prompt ? refined.interpretation : parsed;
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState('');
   const days = interp.durationDays?.value ?? 2;
+  const thisYear = new Date().getFullYear();
+  const yearOptions = [String(thisYear), String(thisYear + 1)];
+  const monthIndex = interp.month
+    ? [
+        'january',
+        'february',
+        'march',
+        'april',
+        'may',
+        'june',
+        'july',
+        'august',
+        'september',
+        'october',
+        'november',
+        'december',
+      ].indexOf(interp.month.value)
+    : -1;
+  // The chosen year and month bound the date picker; we still never pick the day.
+  const monthRange =
+    answers.year && monthIndex >= 0
+      ? {
+          min: `${answers.year}-${String(monthIndex + 1).padStart(2, '0')}-01`,
+          max: new Date(Date.UTC(Number(answers.year), monthIndex + 1, 0))
+            .toISOString()
+            .slice(0, 10),
+        }
+      : undefined;
+  const discoverHref = `/discover?${new URLSearchParams({
+    prompt,
+    ...(answers.deadline ? { returnBy: answers.deadline } : {}),
+    ...(answers.avoid_hard ? { avoidHard: answers.avoid_hard === 'Hard rule' ? '1' : '0' } : {}),
+    ...(answers.budget_scope
+      ? {
+          budgetCovers: answers.budget_scope.startsWith('Everything')
+            ? 'door_to_door'
+            : 'local_only',
+        }
+      : {}),
+  }).toString()}`;
   const create = useMutation({
     mutationFn: () =>
       api<{ tripId: string }>('/api/v1/trips', {
@@ -50,6 +123,7 @@ function Intake() {
     value: string;
     span: string;
     kind: 'hard' | 'soft' | 'assumption';
+    origin?: 'parser' | 'model';
   }[] = [
     ...(interp.partySize
       ? [
@@ -58,6 +132,7 @@ function Intake() {
             value: `${interp.partySize.value} people`,
             span: interp.partySize.span,
             kind: interp.partySize.kind,
+            origin: interp.partySize.origin,
           },
         ]
       : []),
@@ -66,6 +141,7 @@ function Intake() {
       value: `${o.value.city} × ${o.value.count}`,
       span: o.span,
       kind: o.kind,
+      origin: o.origin,
     })),
     ...(interp.durationDays
       ? [
@@ -74,6 +150,7 @@ function Intake() {
             value: `${interp.durationDays.value} days`,
             span: interp.durationDays.span,
             kind: interp.durationDays.kind,
+            origin: interp.durationDays.origin,
           },
         ]
       : []),
@@ -81,9 +158,10 @@ function Intake() {
       ? [
           {
             label: 'When',
-            value: interp.month.value,
+            value: interp.month.value.charAt(0).toUpperCase() + interp.month.value.slice(1),
             span: interp.month.span,
             kind: interp.month.kind,
+            origin: interp.month.origin,
           },
         ]
       : []),
@@ -94,6 +172,7 @@ function Intake() {
             value: `${inr(interp.budgetPerPerson.value.amountMinor)} each`,
             span: interp.budgetPerPerson.span,
             kind: interp.budgetPerPerson.kind,
+            origin: interp.budgetPerPerson.origin,
           },
         ]
       : []),
@@ -104,6 +183,7 @@ function Intake() {
             value: interp.destination.value,
             span: interp.destination.span,
             kind: interp.destination.kind,
+            origin: interp.destination.origin,
           },
         ]
       : []),
@@ -112,12 +192,14 @@ function Intake() {
       value: i.value,
       span: i.span,
       kind: i.kind,
+      origin: i.origin,
     })),
     ...interp.constraints.map((c) => ({
       label: c.value.type.replace(/_/g, ' '),
       value: c.value.detail,
       span: c.span,
       kind: c.kind,
+      origin: c.origin,
     })),
   ];
 
@@ -130,7 +212,7 @@ function Intake() {
             <Field
               id="prompt"
               label="Your request"
-              hint="Edit freely — the interpretation updates as you type. Nothing is sent to an AI model in this mode."
+              hint="Edit freely — the interpretation updates as you type. Nothing is sent to an AI model unless you choose Refine with AI."
             >
               <textarea
                 id="prompt"
@@ -141,10 +223,31 @@ function Intake() {
                 maxLength={2000}
               />
             </Field>
-            <p className="mt-2 flex items-center gap-1.5 text-xs text-ink-400">
-              <Sparkles className="size-3.5" /> Deterministic parser (model-free). Values below are
-              suggestions until you confirm them.
-            </p>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-xs text-ink-400">
+                <Sparkles className="size-3.5" />
+                {refined && refined.prompt === prompt
+                  ? refined.note
+                  : 'Deterministic parser (model-free). Values below are suggestions until you confirm them.'}
+              </p>
+              {status.data?.model.available && prompt.trim() && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  busy={refine.isPending}
+                  disabled={refined?.prompt === prompt}
+                  onClick={() => refine.mutate()}
+                >
+                  Refine with AI
+                </Button>
+              )}
+            </div>
+            {session?.user && status.data && !status.data.model.available && (
+              <p className="mt-1 text-xs text-ink-400">
+                AI refinement is off on this server (no provider configured). Planning works fully
+                without it.
+              </p>
+            )}
           </Card>
           <Card>
             <h2 className="mb-3 font-display text-lg font-semibold">Constraints and preferences</h2>
@@ -163,6 +266,7 @@ function Intake() {
                     <span className="text-xs uppercase tracking-wide text-ink-400">{c.label}</span>
                     <span className="mx-1.5 font-semibold capitalize">{c.value}</span>
                     <Badge tone={KIND_TONE[c.kind]}>{KIND_LABEL[c.kind]}</Badge>
+                    {c.origin === 'model' && <Badge tone="unknown">AI · confirm</Badge>}
                   </li>
                 ))}
               </ul>
@@ -185,7 +289,43 @@ function Intake() {
                   <li key={q.id} className="rounded-2xl bg-white/5 p-3">
                     <p className="font-semibold">{q.question}</p>
                     <p className="text-xs text-ink-400">{q.why}</p>
-                    {q.options ? (
+                    {q.id === 'dates' ? (
+                      <label className="mt-2 block text-xs text-ink-300">
+                        First day
+                        <input
+                          type="date"
+                          className={`${inputClass} mt-1 h-10 text-sm`}
+                          value={startDate}
+                          min={monthRange?.min}
+                          max={monthRange?.max}
+                          onChange={(e) => setStartDate(e.target.value)}
+                        />
+                      </label>
+                    ) : q.id === 'deadline' ? (
+                      <label className="mt-2 block text-xs text-ink-300">
+                        Latest arrival home
+                        <input
+                          type="time"
+                          className={`${inputClass} mt-1 h-10 text-sm`}
+                          value={answers.deadline ?? ''}
+                          onChange={(e) => setAnswers({ ...answers, deadline: e.target.value })}
+                        />
+                      </label>
+                    ) : q.id === 'year' ? (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {yearOptions.map((o) => (
+                          <button
+                            key={o}
+                            type="button"
+                            onClick={() => setAnswers({ ...answers, year: o })}
+                            aria-pressed={answers.year === o}
+                            className={`rounded-pill px-3 py-1 text-xs font-semibold ${answers.year === o ? 'bg-white text-ink-950' : 'bg-white/10'}`}
+                          >
+                            {o}
+                          </button>
+                        ))}
+                      </div>
+                    ) : q.options ? (
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {q.options.map((o) => (
                           <button
@@ -217,7 +357,7 @@ function Intake() {
             <div className="mt-3 space-y-3">
               {interp.origins.length > 1 || (interp.partySize?.value ?? 1) > 1 ? (
                 <Link
-                  href={`/discover?prompt=${encodeURIComponent(prompt)}`}
+                  href={discoverHref}
                   className="tactile flex items-center justify-between rounded-2xl bg-ember p-3 font-semibold text-ink-950"
                 >
                   Compare destinations for the group <ArrowRight className="size-4" />
@@ -248,6 +388,8 @@ function Intake() {
                     type="date"
                     className={`${inputClass} mt-1 h-10 text-sm`}
                     required
+                    min={monthRange?.min}
+                    max={monthRange?.max}
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
                   />

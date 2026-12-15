@@ -12,6 +12,7 @@
     "migrate:dev": "prisma migrate dev",
     "migrate:deploy": "prisma migrate deploy",
     "seed": "tsx prisma/seed.ts",
+    "bootstrap:roles": "tsx prisma/bootstrap-roles.ts",
     "lint": "eslint src prisma",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --passWithNoTests --exclude \"test/integration/**\"",
