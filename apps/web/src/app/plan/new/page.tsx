@@ -4,14 +4,14 @@ import Link from 'next/link';
 import { Suspense, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowRight, HelpCircle, Lock, Sparkles } from 'lucide-react';
-import { interpretPrompt, type Interpretation } from '@roamtwice/domain';
+import { ArrowRight, Dices, HelpCircle, Lock, Sparkles } from 'lucide-react';
+import { interpretPrompt, surpriseSeedFor, type Interpretation } from '@roamtwice/domain';
 import { AppShell, Field, inputClass, PageTitle } from '@/components/AppShell';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { toast } from '@/components/ui/Toast';
 import { api, newId } from '@/lib/api';
 import { useSession } from '@/lib/auth-client';
-import { inr } from '@/lib/format';
+import { dur, inr } from '@/lib/format';
 
 const KIND_TONE = { hard: 'risk', soft: 'neutral', assumption: 'warn' } as const;
 const KIND_LABEL = { hard: 'must', soft: 'prefer', assumption: 'assumed' } as const;
@@ -101,6 +101,10 @@ function Intake() {
             .slice(0, 10),
         }
       : undefined;
+  const group = interp.origins.length > 1 || (interp.partySize?.value ?? 1) > 1;
+  const solo = !group && (interp.origins[0]?.value.count ?? interp.partySize?.value ?? 1) === 1;
+  // Budget-first, fixed-time and surprise requests go to discovery even for one traveler.
+  const discovery = !!(interp.budgetFirst || interp.timeWindow || interp.surprise);
   const discoverHref = `/discover?${new URLSearchParams({
     prompt,
     ...(answers.deadline ? { returnBy: answers.deadline } : {}),
@@ -137,6 +141,8 @@ function Intake() {
     span: string;
     kind: 'hard' | 'soft' | 'assumption';
     origin?: 'parser' | 'model';
+    /** Keep the value's own casing (times, phrases). */
+    plain?: boolean;
   }[] = [
     ...(interp.partySize
       ? [
@@ -186,6 +192,45 @@ function Intake() {
             span: interp.budgetPerPerson.span,
             kind: interp.budgetPerPerson.kind,
             origin: interp.budgetPerPerson.origin,
+          },
+        ]
+      : []),
+    ...(interp.budgetFirst
+      ? [
+          {
+            label: 'Budget first',
+            value:
+              interp.budgetFirst.value.scope === 'total'
+                ? `${inr(interp.budgetFirst.value.amountMinor)} total, split per person`
+                : 'rank by what fits',
+            span: interp.budgetFirst.span,
+            kind: interp.budgetFirst.kind,
+            origin: interp.budgetFirst.origin,
+            plain: true,
+          },
+        ]
+      : []),
+    ...(interp.timeWindow
+      ? [
+          {
+            label: 'Free',
+            value: `${weekTime(interp.timeWindow.value.start)} → ${weekTime(interp.timeWindow.value.end)} · ${dur(interp.timeWindow.value.minutes)}`,
+            span: interp.timeWindow.span,
+            kind: interp.timeWindow.kind,
+            origin: interp.timeWindow.origin,
+            plain: true,
+          },
+        ]
+      : []),
+    ...(interp.surprise
+      ? [
+          {
+            label: 'Surprise',
+            value: 'pick one for me',
+            span: interp.surprise.span,
+            kind: interp.surprise.kind,
+            origin: interp.surprise.origin,
+            plain: true,
           },
         ]
       : []),
@@ -277,7 +322,9 @@ function Intake() {
                     title={`From: “${c.span}”`}
                   >
                     <span className="text-xs uppercase tracking-wide text-ink-400">{c.label}</span>
-                    <span className="mx-1.5 font-semibold capitalize">{c.value}</span>
+                    <span className={`mx-1.5 font-semibold ${c.plain ? '' : 'capitalize'}`}>
+                      {c.value}
+                    </span>
                     <Badge tone={KIND_TONE[c.kind]}>{KIND_LABEL[c.kind]}</Badge>
                     {c.origin === 'model' && <Badge tone="unknown">AI · confirm</Badge>}
                   </li>
@@ -288,6 +335,13 @@ function Intake() {
               <p className="mt-3 text-xs text-ink-400">
                 Not used: “{interp.unparsed.slice(0, 200)}”
               </p>
+            )}
+            {!!interp.timeWindow?.value.assumptions.length && (
+              <ul className="mt-3 space-y-0.5 text-xs text-warn" aria-label="Assumptions">
+                {interp.timeWindow.value.assumptions.map((a) => (
+                  <li key={a}>Assumed: {a}</li>
+                ))}
+              </ul>
             )}
           </Card>
         </div>
@@ -368,14 +422,31 @@ function Intake() {
           <Card>
             <h2 className="font-display text-lg font-semibold">Next step</h2>
             <div className="mt-3 space-y-3">
-              {interp.origins.length > 1 || (interp.partySize?.value ?? 1) > 1 ? (
+              {group || discovery ? (
                 <Link
                   href={discoverHref}
                   className="tactile flex items-center justify-between rounded-2xl bg-ember p-3 font-semibold text-ink-950"
                 >
-                  Compare destinations for the group <ArrowRight className="size-4" />
+                  {group
+                    ? 'Compare destinations for the group'
+                    : `Find where ${solo ? 'I' : 'we'} can go`}{' '}
+                  <ArrowRight className="size-4" aria-hidden />
                 </Link>
               ) : null}
+              {(group || discovery) && (
+                <Link
+                  href={`${discoverHref}&surprise=${surpriseSeedFor(prompt)}`}
+                  className="tactile flex items-center justify-between rounded-2xl border border-saffron/40 bg-saffron/10 p-3 font-semibold"
+                >
+                  <span>
+                    Surprise me
+                    <span className="block text-xs font-normal text-ink-300">
+                      One pick from the options that pass every rule
+                    </span>
+                  </span>
+                  <Dices className="size-4 text-saffron" aria-hidden />
+                </Link>
+              )}
               {covered && (
                 <div className="space-y-2 rounded-2xl border border-saffron/40 bg-saffron/10 p-3">
                   <p className="text-sm font-semibold">
@@ -456,6 +527,10 @@ function Intake() {
       </div>
     </>
   );
+}
+
+function weekTime(w: { weekday: string; time: string }): string {
+  return `${w.weekday.charAt(0).toUpperCase()}${w.weekday.slice(1, 3)} ${w.time}`;
 }
 
 function deriveTitle(i: Interpretation): string {
