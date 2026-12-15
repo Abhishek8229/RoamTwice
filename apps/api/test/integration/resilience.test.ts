@@ -388,10 +388,12 @@ describe('session expiry and revocation (requirement 3)', () => {
     expect((await as(h, other).get('/api/v1/trips')).status).toBe(200);
     const live = await openSocket(second);
     await until(async () => live.frames.some((f) => f.name === 'hello'), { what: 'hello frame' });
-    live.ws.terminate();
     // Server-side revocation (row deleted, e.g. by an operator or account deletion).
     await h.db.session.deleteMany({ where: { userId: u.id } });
     expect((await as(h, other).get('/api/v1/trips')).status).toBe(401);
+    // A socket that was already open closes at the next periodic re-check.
+    await h.recheckSockets();
+    expect(await withTimeout(live.closed)).toMatchObject({ code: 4001 });
   });
 
   it('sign-out clears the cookie, invalidates it and closes the open socket', async () => {

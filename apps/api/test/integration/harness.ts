@@ -27,6 +27,8 @@ export interface Harness {
   setAi: (ai: AiModel | null) => void;
   /** Swap the optional repair solver (null = OPTIMIZER_URL unset). */
   setOptimizer: (o: Optimizer | null) => void;
+  /** Run the periodic socket re-check now (sessions and memberships). */
+  recheckSockets: () => Promise<void>;
 }
 
 const TABLES = [
@@ -90,7 +92,7 @@ export async function startHarness(): Promise<Harness> {
   const dispatcher = createDispatcher(db, pub, console);
   let ai: AiModel | null = null;
   let optimizer: Optimizer | null = null;
-  const { app } = await buildServer(
+  const { app, deps } = await buildServer(
     (log) => ({
       get ai() {
         return ai;
@@ -116,6 +118,7 @@ export async function startHarness(): Promise<Harness> {
     app,
     db,
     mails,
+    recheckSockets: () => deps.hub.recheckAll(),
     drain: () => dispatcher.drain(),
     setAi: (next) => {
       ai = next;

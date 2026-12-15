@@ -173,7 +173,10 @@ export async function buildServer(
       return;
     }
     socket.off('message', hold);
-    deps.hub.attach(socket, { id: session.user.id, name: session.user.name }, early);
+    deps.hub.attach(socket, { id: session.user.id, name: session.user.name }, early, {
+      id: session.session.id,
+      expiresAt: new Date(session.session.expiresAt),
+    });
   });
 
   healthRoutes(app, deps);
