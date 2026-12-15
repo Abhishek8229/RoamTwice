@@ -12,6 +12,7 @@ import type {
 } from './plan';
 import { clockToInstant, MINUTE, toInstant, toLocal } from './time';
 import { hashOf } from './hash';
+import { isStale, type Provenance } from './provenance';
 import { RULES, type RuleId } from './rules';
 
 export const ENGINE_VERSION = 'engine-1.2.0';
@@ -100,6 +101,11 @@ export interface EvaluateOptions {
   readonly scenario?: readonly Perturbation[];
   readonly choices?: readonly string[];
   readonly locks?: readonly string[];
+  /**
+   * Wall-clock instant for freshness checks (R-EVID-STALE). Omitted = no staleness check, so
+   * pure evaluations stay independent of the current time.
+   */
+  readonly asOf?: number;
 }
 
 export interface EngineResult {
@@ -555,6 +561,7 @@ export function evaluate(
   const places = new Map(plan.places.map((p) => [p.id, p]));
   const days = new Map(plan.days.map((d) => [d.id, d]));
   const travelersById = new Map(plan.travelers.map((t) => [t.id, t]));
+  const routeIds = new Set(plan.routes.map((r) => r.id));
   const dayStarts: Record<string, number> = {};
   for (const d of plan.days) {
     dayStarts[d.id] =
@@ -656,6 +663,21 @@ export function evaluate(
       const delta = eff.durationDelta.get(ev.id) ?? 0;
       durationMin = Math.max(ev.minDurationMin ?? 0, scaled + delta, 0);
     }
+    if (ev.routeId && !routeIds.has(ev.routeId))
+      issues.push(
+        mkIssue(
+          'R-EVID-ROUTE-UNKNOWN',
+          'evidence',
+          [ev.id],
+          `No route is known for “${ev.title}”; its travel time is not backed by a route`,
+          {
+            actions: [
+              { kind: 'jump', eventId: ev.id },
+              { kind: 'add_evidence', targetId: ev.id },
+            ],
+          },
+        ),
+      );
 
     let start = earliest;
     let status: EventStatus = 'scheduled';
@@ -1079,6 +1101,7 @@ export function evaluate(
     }
   }
 
+  if (opts.asOf !== undefined) issues.push(...staleFacts(plan, opts.asOf));
   const sortedIssues = sortIssues(issues);
   return {
     engineVersion: ENGINE_VERSION,
@@ -1286,6 +1309,40 @@ function checkTravelerPreferences(
       }
     }
   }
+}
+
+/** Facts whose provenance says they expire (maxAgeHours since retrievedAt) and have expired. */
+export function staleFacts(plan: PlanDocument, asOf: number): Issue[] {
+  const out: Issue[] = [];
+  const check = (p: Provenance | undefined, what: string, eventIds: string[], targetId: string) => {
+    if (!p || !isStale(p, asOf) || !p.maxAgeHours) return;
+    const age = Math.max(0, (asOf - Date.parse(p.retrievedAt!)) / 3_600_000) || 0;
+    out.push(
+      mkIssue(
+        'R-EVID-STALE',
+        'evidence',
+        eventIds,
+        `${what} was retrieved ${Math.floor(age)} h ago from ${p.source} (valid for ${p.maxAgeHours} h); check it again`,
+        {
+          available: Math.floor(age * 60),
+          required: p.maxAgeHours * 60,
+          unit: 'min',
+          actions: [
+            ...(eventIds[0] ? [{ kind: 'jump' as const, eventId: eventIds[0] }] : []),
+            { kind: 'add_evidence' as const, targetId },
+          ],
+        },
+      ),
+    );
+  };
+  for (const c of plan.charges)
+    check(c.provenance, `The price of “${c.title}”`, c.eventId ? [c.eventId] : [], c.id);
+  for (const p of plan.places) {
+    const at = plan.events.filter((e) => e.placeId === p.id).map((e) => e.id);
+    if (p.hours) check(p.hours.provenance, `Opening hours of ${p.name}`, at, p.id);
+  }
+  for (const e of plan.events) if (e.fixedStart) check(e.provenance, `“${e.title}”`, [e.id], e.id);
+  return out;
 }
 
 function formatMinor(minor: number, currency: string): string {

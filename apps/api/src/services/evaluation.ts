@@ -49,7 +49,9 @@ export function evaluateFor(
   viewerTravelerId: string | null,
   opts: Parameters<typeof evaluate>[2] = {},
 ) {
-  return resultView(evaluate(doc, priv, opts), viewerTravelerId, priv);
+  // Freshness is checked against the current hour, so a value that expires shows up as stale.
+  const asOf = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  return resultView(evaluate(doc, priv, { asOf, ...opts }), viewerTravelerId, priv);
 }
 
 function candidateView(

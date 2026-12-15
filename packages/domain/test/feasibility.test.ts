@@ -289,6 +289,49 @@ describe('feasibility rules (F06)', () => {
     expect(forA[0]!.required).toBe(432100);
   });
 
+  it('evidence: a stop pointing at a missing route and an expired price are flagged', () => {
+    const missing = evaluate(
+      plan([e({ id: 'ride', kind: 'transit', mode: 'cab', routeId: 'gone' })]),
+      { budgets: {} },
+    );
+    const route = missing.issues.find((i) => i.ruleId === 'R-EVID-ROUTE-UNKNOWN');
+    expect(route).toMatchObject({ severity: 'evidence', eventIds: ['ride'] });
+    expect(missing.complete).toBe(false);
+
+    const quoted: Charge = {
+      id: 'tea',
+      title: 'Tea',
+      category: 'food',
+      amount: major(100),
+      basis: 'per_person',
+      beneficiaries: ['a', 'b'],
+      paidAt: 'event',
+      eventId: 'x',
+      status: 'quote',
+      provenance: {
+        label: 'provider_reported',
+        source: 'Cafe menu',
+        retrievedAt: '2027-02-01T00:00:00.000Z',
+        maxAgeHours: 24,
+      },
+    };
+    const doc = plan([e({ id: 'x' })], [quoted]);
+    // Without a wall-clock instant the engine never reports staleness (pure and reproducible).
+    const pure = evaluate(doc, { budgets: {} });
+    expect(pure.issues.some((i) => i.ruleId === 'R-EVID-STALE')).toBe(false);
+    const fresh = evaluate(doc, { budgets: {} }, { asOf: Date.parse('2027-02-01T12:00:00Z') });
+    expect(fresh.issues.some((i) => i.ruleId === 'R-EVID-STALE')).toBe(false);
+    const old = evaluate(doc, { budgets: {} }, { asOf: Date.parse('2027-02-03T00:00:00Z') });
+    const stale = old.issues.find((i) => i.ruleId === 'R-EVID-STALE');
+    expect(stale).toMatchObject({
+      severity: 'evidence',
+      eventIds: ['x'],
+      required: 1440,
+      available: 2880,
+    });
+    expect(stale!.message).toMatch(/price of “Tea” was retrieved 48 h ago from Cafe menu/);
+  });
+
   it('meal breaks: more than six hours of stops without a meal is a soft issue', () => {
     const long = [
       e({ id: 's1', durationMin: 180 }),
