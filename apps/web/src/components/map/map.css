@@ -1,0 +1,10 @@
+/*
+ * MapLibre control overrides. Imported with maplibre-gl.css by the map components, so these
+ * styles arrive with the lazily loaded map chunk instead of blocking every page's first paint.
+ */
+.maplibregl-ctrl-attrib {
+  font-size: 11px;
+}
+.maplibregl-ctrl-attrib a {
+  color: inherit;
+}

@@ -1,5 +1,7 @@
 'use client';
 
+import 'maplibre-gl/dist/maplibre-gl.css';
+import './map.css';
 import { ensureMaplibre } from '@/lib/map/maplibre';
 import type {
   GeoJSONSource,

@@ -1,5 +1,4 @@
 @import 'tailwindcss';
-@import 'maplibre-gl/dist/maplibre-gl.css';
 
 /*
  * RoamTwice design tokens (see docs/DESIGN_SYSTEM.md).
@@ -182,13 +181,6 @@ html[data-motion='reduced'] *::after {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
-}
-
-.maplibregl-ctrl-attrib {
-  font-size: 11px;
-}
-.maplibregl-ctrl-attrib a {
-  color: inherit;
 }
 
 .sr-only-focusable:not(:focus) {
