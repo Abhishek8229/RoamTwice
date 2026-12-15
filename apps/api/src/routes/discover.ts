@@ -21,6 +21,7 @@ import {
   GROUP_INTERESTS,
   GROUP_PROMPT,
   GROUP_ZONE,
+  ORIGIN_CENTRES,
   discoveryParty,
 } from '@roamtwice/fixtures';
 import type { AppDeps } from '../context';
@@ -162,6 +163,8 @@ export function discoverRoutes(app: FastifyInstance, deps: AppDeps) {
           returnDeadline: t.returnDeadline,
           avoidOvernight: t.avoidOvernight ?? [],
           prefersToAvoidOvernight: preferredAvoid?.[t.id] ?? [],
+          // City centre of the origin for the map (never a home address).
+          origin: originOf(t.name),
         })),
         answers: {
           returnBy: body.returnBy ?? null,
@@ -199,4 +202,10 @@ export function discoverRoutes(app: FastifyInstance, deps: AppDeps) {
       };
     },
   );
+}
+
+function originOf(name: string): { city: string; lngLat: readonly [number, number] } | null {
+  const city = /\((\w+)\)/.exec(name)?.[1];
+  const lngLat = city ? ORIGIN_CENTRES[city] : undefined;
+  return city && lngLat ? { city, lngLat } : null;
 }

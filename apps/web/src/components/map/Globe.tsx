@@ -31,6 +31,7 @@ export interface GlobeHandle {
 }
 
 const HOME = { center: [80.5, 22] as [number, number], zoom: 2.35 };
+const FRAMED = { center: [78.5, 27.5] as [number, number], zoom: 4.2 };
 
 /** Interactive landing globe: real projection, atmosphere, glowing cities and animated corridors. */
 export const Globe = forwardRef<
@@ -42,8 +43,10 @@ export const Globe = forwardRef<
     onFail?: (reason: string) => void;
     /** An overlay (the destination card) the globe's focus point should stay clear of on wide screens. */
     avoid?: RefObject<HTMLElement | null>;
+    /** Inside a card (not full screen): no padding, no idle spin, start over India. */
+    framed?: boolean;
   }
->(function Globe({ routes, destinations, onPick, onFail, avoid }, ref) {
+>(function Globe({ routes, destinations, onPick, onFail, avoid, framed = false }, ref) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<MLMap | null>(null);
   const reduced = useReducedMotion();
@@ -64,7 +67,13 @@ export const Globe = forwardRef<
         curve: 1.6,
       });
     },
-    home: () => map.current?.flyTo({ ...HOME, pitch: 0, bearing: 0, duration: reduced ? 0 : 1800 }),
+    home: () =>
+      map.current?.flyTo({
+        ...(framed ? FRAMED : HOME),
+        pitch: 0,
+        bearing: 0,
+        duration: reduced ? 0 : 1800,
+      }),
   }));
 
   useEffect(() => {
@@ -80,8 +89,8 @@ export const Globe = forwardRef<
     const m = new maplibregl.Map({
       container: el.current,
       style: localStyle(window.location.origin, { lowPower: true, buildings: false }),
-      center: HOME.center,
-      zoom: HOME.zoom,
+      center: framed ? FRAMED.center : HOME.center,
+      zoom: framed ? FRAMED.zoom : HOME.zoom,
       attributionControl: { compact: true },
       pixelRatio: lowPower ? 1 : Math.min(devicePixelRatio, 2),
       fadeDuration: 0,
@@ -89,6 +98,7 @@ export const Globe = forwardRef<
     map.current = m;
     // Centre the globe (and every fly-to) in the space between the copy and the destination card.
     const pad = () => {
+      if (framed) return m.setPadding({ left: 0, top: 0, right: 0, bottom: 0 });
       const card = avoid?.current?.getBoundingClientRect();
       const right = card?.width ? Math.max(0, Math.round(window.innerWidth - card.left)) : 0;
       m.setPadding(
@@ -242,7 +252,7 @@ export const Globe = forwardRef<
       const frame = (now: number) => {
         const tt = (now - t0) / 1000;
         comets((i) => (((tt / (6 + i)) % 1) + i * 0.17) % 1);
-        if (!interacted.current && m.getZoom() < 4) {
+        if (!framed && !interacted.current && m.getZoom() < 4) {
           const c = m.getCenter();
           m.setCenter([c.lng + 0.015, c.lat]);
         }
@@ -268,7 +278,7 @@ export const Globe = forwardRef<
         role="application"
         aria-label="Interactive globe. Drag to rotate; use the destination list for keyboard access."
       />
-      {!loaded && <MapLoading variant="globe" label="Loading the globe…" />}
+      {!loaded && <MapLoading variant={framed ? 'map' : 'globe'} label="Loading the globe…" />}
     </div>
   );
 });

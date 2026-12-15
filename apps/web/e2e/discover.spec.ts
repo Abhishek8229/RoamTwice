@@ -27,6 +27,11 @@ test('group intake answers flow into an explained destination comparison', async
     .first();
   await expect(first.locator('h3')).toBeVisible();
   await expect(first.getByText('Together', { exact: true })).toBeVisible();
+  // The linked map shows the corridors (or says plainly that it cannot) and each result can focus it.
+  await expect(
+    page.getByText(/Straight lines from each origin city, not routes|The map is unavailable here/),
+  ).toBeVisible({ timeout: 20_000 });
+  await first.getByRole('button', { name: 'Show on map' }).click();
 
   // Switching the objective re-ranks with the same facts.
   await page.getByLabel('Rank by').selectOption({ index: 1 });

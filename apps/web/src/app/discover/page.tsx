@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { Suspense, useState } from 'react';
+import { Suspense, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
@@ -20,6 +20,7 @@ import { AppShell, PageTitle } from '@/components/AppShell';
 import { Badge, Card, EvidenceChip, ErrorNote, Spinner } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { dayClock, dur, inr } from '@/lib/format';
+import { DiscoverMap, type DiscoverMapHandle } from './DiscoverMap';
 import { LimitsCard, SurpriseCard, type DiscoveryWindow } from './modes';
 
 interface DiscoverResponse {
@@ -35,6 +36,7 @@ interface DiscoverResponse {
     returnDeadline: number;
     avoidOvernight: string[];
     prefersToAvoidOvernight?: string[];
+    origin?: { city: string; lngLat: [number, number] } | null;
   }[];
   answers?: {
     returnBy: string | null;
@@ -45,6 +47,7 @@ interface DiscoverResponse {
     id: string;
     name: string;
     region: string;
+    lngLat: [number, number];
     tags: string[];
     weatherConfidence: string;
     provenance: { label: 'estimated'; source: string; note?: string };
@@ -77,6 +80,7 @@ const Z = 'Asia/Kolkata';
 function Discover() {
   const params = useSearchParams();
   const router = useRouter();
+  const mapRef = useRef<DiscoverMapHandle>(null);
   const pathname = usePathname();
   const prompt = params.get('prompt') ?? undefined;
   // Answers carried from the intake questions (/plan/new).
@@ -263,6 +267,20 @@ function Discover() {
               </label>
             )}
           </Card>
+          <div id="discover-map" className="scroll-mt-24">
+            <DiscoverMap
+              ref={mapRef}
+              travelers={d.travelers.map((t) => ({ id: t.id, origin: t.origin ?? null }))}
+              candidates={d.candidates.map((c) => ({ id: c.id, name: c.name, lngLat: c.lngLat }))}
+              feasibleIds={d.results.filter((r) => r.feasible).map((r) => r.candidateId)}
+              rankedFirstId={ordered.find((r) => r.feasible)?.candidateId ?? null}
+              onPick={(id) =>
+                document
+                  .getElementById(`result-${id}`)
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+              }
+            />
+          </div>
           <ol className="space-y-3" aria-label="Destinations">
             {ordered.map((r) => {
               const c = d.candidates.find((x) => x.id === r.candidateId)!;
@@ -277,7 +295,7 @@ function Discover() {
               const picked = disc?.surprise?.pickId === r.candidateId;
               const costUnknown = !!a?.missing.length;
               return (
-                <li key={r.candidateId}>
+                <li key={r.candidateId} id={`result-${r.candidateId}`} className="scroll-mt-24">
                   <Card
                     className={clsx(
                       (!r.feasible || (modeActive && a && !a.passes)) && 'border-risk/40',
@@ -310,7 +328,21 @@ function Discover() {
                           {r.name}{' '}
                           <span className="text-sm font-normal text-ink-400">· {c.region}</span>
                         </h3>
-                        <p className="text-xs text-ink-400">{c.tags.join(' · ')}</p>
+                        <p className="text-xs text-ink-400">
+                          {c.tags.join(' · ')} ·{' '}
+                          <button
+                            type="button"
+                            className="text-saffron hover:underline"
+                            onClick={() => {
+                              mapRef.current?.focus(r.candidateId);
+                              document
+                                .getElementById('discover-map')
+                                ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                            }}
+                          >
+                            Show on map
+                          </button>
+                        </p>
                         {(a?.budget || picked) && (
                           <p className="mt-1 flex flex-wrap gap-1.5">
                             {picked && <Badge tone="warn">Surprise pick</Badge>}
