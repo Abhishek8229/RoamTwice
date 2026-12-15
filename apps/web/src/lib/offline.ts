@@ -103,7 +103,32 @@ export async function purgeTrip(userId: string, tripId: string) {
   for (const c of await queued(userId, tripId)) await d.delete('queue', c.clientId);
 }
 
+/**
+ * The account whose packs this device holds, so Travel Mode can reopen while offline (when the
+ * session cannot be checked). Only an opaque user ID is stored; it is cleared with the packs.
+ */
+const DEVICE_USER = 'roamtwice-offline-user';
+export function rememberOfflineUser(userId: string) {
+  try {
+    localStorage.setItem(DEVICE_USER, userId);
+  } catch {
+    /* storage unavailable */
+  }
+}
+export function offlineUser(): string | null {
+  try {
+    return localStorage.getItem(DEVICE_USER);
+  } catch {
+    return null;
+  }
+}
+
 export async function purgeOfflineData() {
+  try {
+    localStorage.removeItem(DEVICE_USER);
+  } catch {
+    /* storage unavailable */
+  }
   try {
     const d = await db();
     await d.clear('packs');
@@ -167,4 +192,36 @@ export async function syncTrip(
     } else throw e;
   }
   return out;
+}
+
+/**
+ * Make sure everything this page needs is in the service worker's caches, so a full reload works
+ * offline. Browsers can satisfy repeat script loads from their memory cache without consulting the
+ * service worker, so the worker alone may never see some chunks. Cache names match public/sw.js.
+ */
+export async function warmOfflineAssets(): Promise<number> {
+  if (typeof window === 'undefined' || !('caches' in window)) return 0;
+  const urls = new Set<string>();
+  for (const s of Array.from(document.scripts)) if (s.src) urls.add(s.src);
+  for (const l of Array.from(document.querySelectorAll<HTMLLinkElement>('link[href]')))
+    if (/stylesheet|preload|modulepreload/.test(l.rel)) urls.add(l.href);
+  for (const e of performance.getEntriesByType('resource')) urls.add(e.name);
+  const statics = [...urls].filter((u) => {
+    const url = new URL(u, location.href);
+    return (
+      url.origin === location.origin &&
+      (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/maplibre/'))
+    );
+  });
+  try {
+    const cache = await caches.open('roamtwice-static-v1');
+    const have = new Set((await cache.keys()).map((r) => r.url));
+    const missing = statics.filter((u) => !have.has(u));
+    await Promise.allSettled(missing.map((u) => cache.add(u)));
+    const pages = await caches.open('roamtwice-pages-v1');
+    await pages.add(location.pathname).catch(() => undefined);
+    return missing.length;
+  } catch {
+    return 0;
+  }
 }

@@ -31,9 +31,12 @@ import {
   dismiss,
   enqueue,
   loadPack,
+  offlineUser,
+  rememberOfflineUser,
   purgeTrip,
   queued,
   savePack,
+  warmOfflineAssets,
   syncTrip,
   type OfflinePack,
   type QueuedCommand,
@@ -47,7 +50,15 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
   const { tripId } = use(params);
   const { data: session, isPending } = useSession();
   const router = useRouter();
-  const userId = session?.user.id;
+  // Offline, the session cannot be checked: fall back to the account whose pack is on this device.
+  const [deviceUser, setDeviceUser] = useState<string | null>(null);
+  useEffect(() => {
+    if (session?.user.id) rememberOfflineUser(session.user.id);
+    else if (!isPending) setDeviceUser(offlineUser());
+  }, [session?.user.id, isPending]);
+  const userId =
+    session?.user.id ??
+    (deviceUser && typeof navigator !== 'undefined' && !navigator.onLine ? deviceUser : undefined);
   const [pack, setPack] = useState<OfflinePack | null>(null);
   const [online, setOnline] = useState(true);
   const [queue, setQueue] = useState<QueuedCommand[]>([]);
@@ -86,6 +97,7 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
       const p = await api<OfflinePack>(`/api/v1/trips/${tripId}/offline-pack`);
       await savePack(p);
       setPack({ ...p, savedAt: Date.now() });
+      void warmOfflineAssets();
       setOnline(true);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
@@ -261,7 +273,7 @@ export default function TravelPage({ params }: { params: Promise<{ tripId: strin
         <Spinner />
       </div>
     );
-  if (!session?.user) {
+  if (!userId) {
     return (
       <div className="mx-auto max-w-md p-6 text-center">
         <p>Sign in to open your trip.</p>
