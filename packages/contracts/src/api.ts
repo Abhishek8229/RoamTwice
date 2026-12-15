@@ -51,6 +51,8 @@ export const TripPatchSchema = z
     title: z.string().min(1).max(120).optional(),
     archived: z.boolean().optional(),
     decisionRule: z.enum(['organizer_final', 'majority_then_organizer', 'unanimous']).optional(),
+    /** Member who makes the final call (must be an owner or organizer); null = any organizer. */
+    finalApproverMemberId: z.string().uuid().nullable().optional(),
   })
   .strict();
 
@@ -185,6 +187,8 @@ export const CommentCreateSchema = z.object({
   body: z.string().min(1).max(4000),
   branchId: z.string().uuid().optional(),
   anchorEventId: z.string().max(120).optional(),
+  /** `activity` and `destination` are proposals the group can vote on. */
+  kind: z.enum(['comment', 'activity', 'destination']).default('comment'),
 });
 
 export const ExpenseCreateSchema = z.object({

@@ -37,6 +37,7 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
         body: r.body,
         branchId: r.branchId,
         anchorEventId: r.anchorEventId,
+        kind: r.kind,
         authorName: authors.find((a) => a.id === r.authorId)?.name ?? 'Deleted traveler',
         mine: r.authorId === user.id,
         createdAt: r.createdAt.toISOString(),
@@ -61,11 +62,13 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
             body: body.body,
             branchId: body.branchId,
             anchorEventId: body.anchorEventId,
+            kind: body.kind,
           },
         });
         await emit(tx, tripId, 'comment.created', {
           commentId: c.id,
           anchorEventId: c.anchorEventId,
+          kind: c.kind,
         });
         return c;
       });
@@ -109,6 +112,32 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
     const { tripId } = req.params as { tripId: string };
     await requireMember(db, tripId, user.id, 'editor');
     const body = parse(VoteSchema, req.body);
+    // The subject must belong to this trip: a branch, or a proposal of the matching kind.
+    const exists =
+      body.subjectType === 'branch'
+        ? await db.branch.count({ where: { id: body.subjectId, tripId, archivedAt: null } })
+        : await db.comment.count({
+            where: {
+              id: body.subjectId,
+              tripId,
+              deletedAt: null,
+              kind: body.subjectType === 'destination' ? 'destination' : 'activity',
+            },
+          });
+    if (!exists) throw errors.notFound();
+    let revisionId = body.revisionId;
+    if (body.subjectType === 'branch') {
+      // Bind the vote to the version reviewed; the client must say which one it saw.
+      const head = await headOf(db, tripId, body.subjectId);
+      if (body.revisionId && body.revisionId !== head.head.id)
+        throw errors.stale({
+          headRevision: head.head.number,
+          headRevisionId: head.head.id,
+          branchId: body.subjectId,
+          note: 'You reviewed an older version',
+        });
+      revisionId = head.head.id;
+    }
     await db.$transaction(async (tx) => {
       await tx.vote.upsert({
         where: {
@@ -123,11 +152,11 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
           tripId,
           subjectType: body.subjectType,
           subjectId: body.subjectId,
-          revisionId: body.revisionId,
+          revisionId,
           userId: user.id,
           value: body.value,
         },
-        update: { value: body.value, revisionId: body.revisionId },
+        update: { value: body.value, revisionId },
       });
       await emit(tx, tripId, 'vote.cast', {
         subjectType: body.subjectType,
@@ -142,10 +171,12 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
     const user = await requireUser(deps, req);
     const { tripId } = req.params as { tripId: string };
     await requireMember(db, tripId, user.id);
-    const [votes, voters] = await Promise.all([
+    const [votes, voters, branches] = await Promise.all([
       db.vote.findMany({ where: { tripId } }),
       db.tripMember.count({ where: { tripId, removedAt: null, role: { not: 'viewer' } } }),
+      db.branch.findMany({ where: { tripId }, select: { id: true, headRevisionId: true } }),
     ]);
+    const headOfBranch = new Map(branches.map((b) => [b.id, b.headRevisionId]));
     const tally = new Map<
       string,
       {
@@ -154,6 +185,7 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
         up: number;
         down: number;
         neutral: number;
+        stale: number;
         mine: number | null;
       }
     >();
@@ -165,8 +197,15 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
         up: 0,
         down: 0,
         neutral: 0,
+        stale: 0,
         mine: null,
       };
+      // A branch vote counts only for the revision it was cast on; after a change it is stale.
+      if (v.subjectType === 'branch' && v.revisionId !== headOfBranch.get(v.subjectId)) {
+        t.stale++;
+        tally.set(k, t);
+        continue;
+      }
       if (v.value > 0) t.up++;
       else if (v.value < 0) t.down++;
       else t.neutral++;
@@ -245,6 +284,15 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
     await requireMember(db, tripId, user.id, 'organizer');
     const body = parse(FinalizeSchema, req.body);
     const trip = await db.trip.findUniqueOrThrow({ where: { id: tripId } });
+    if (trip.finalApproverId && trip.finalApproverId !== user.id) {
+      // The named approver makes the call while they are still an organizer on the trip.
+      const named = await db.tripMember.findFirst({
+        where: { tripId, userId: trip.finalApproverId, removedAt: null },
+        include: { user: { select: { name: true } } },
+      });
+      if (named && atLeast(named.role, 'organizer'))
+        throw errors.forbidden(`${named.user.name} is this trip's final approver`);
+    }
     const { head, doc } = await headOf(db, tripId, body.branchId);
     if (head.id !== body.revisionId)
       throw errors.stale({

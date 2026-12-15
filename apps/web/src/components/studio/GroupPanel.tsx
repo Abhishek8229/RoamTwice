@@ -1,20 +1,15 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, Link2, ShieldCheck, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react';
+import { Copy, Link2, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Field, inputClass } from '@/components/AppShell';
 import { Badge, Button, ErrorNote, Switch } from '@/components/ui/primitives';
+import { Decisions } from './Decisions';
 import { toast } from '@/components/ui/Toast';
 import { api } from '@/lib/api';
 import { inr } from '@/lib/format';
-import {
-  canEdit,
-  canOrganize,
-  type BranchHead,
-  type PresenceEntry,
-  type TripInfo,
-} from '@/lib/trip';
+import { canOrganize, type BranchHead, type PresenceEntry, type TripInfo } from '@/lib/trip';
 
 interface PrivateData {
   budgetMinor: number | null;
@@ -117,117 +112,6 @@ export function GroupPanel({
     },
     onError: (e: Error) => toast(e.message, 'risk'),
   });
-
-  const votes = useQuery({
-    queryKey: ['votes', tripId],
-    queryFn: () =>
-      api<{
-        eligibleVoters: number;
-        items: {
-          subjectType: string;
-          subjectId: string;
-          up: number;
-          down: number;
-          pending: number;
-          mine: number | null;
-        }[];
-      }>(`/api/v1/trips/${tripId}/votes`),
-  });
-  const approvals = useQuery({
-    queryKey: ['approvals', tripId],
-    queryFn: () =>
-      api<{
-        items: {
-          id: string;
-          branchId: string;
-          revisionId: string;
-          name: string;
-          valid: boolean;
-          reason: string | null;
-        }[];
-      }>(`/api/v1/trips/${tripId}/approvals`),
-  });
-  const vote = useMutation({
-    mutationFn: (value: number) =>
-      api(`/api/v1/trips/${tripId}/votes`, {
-        method: 'POST',
-        json: {
-          subjectType: 'branch',
-          subjectId: head.branch.id,
-          revisionId: head.revision.id,
-          value,
-        },
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['votes', tripId] }),
-    onError: (e: Error) => toast(e.message, 'risk'),
-  });
-  const approve = useMutation({
-    mutationFn: () =>
-      api(`/api/v1/trips/${tripId}/approvals`, {
-        method: 'POST',
-        json: { branchId: head.branch.id, revisionId: head.revision.id },
-      }),
-    onSuccess: () => {
-      toast(
-        `You approved revision ${head.revision.number}. Any later change will need re-approval.`,
-        'ok',
-      );
-      void qc.invalidateQueries({ queryKey: ['approvals', tripId] });
-    },
-    onError: (e: Error) => toast(e.message, 'risk'),
-  });
-  const [ack, setAck] = useState(false);
-  const finalize = useMutation({
-    mutationFn: () =>
-      api<{ unresolvedRisks: number }>(`/api/v1/trips/${tripId}/finalize`, {
-        method: 'POST',
-        json: { branchId: head.branch.id, revisionId: head.revision.id, acknowledgeRisks: ack },
-      }),
-    onSuccess: (r) => {
-      toast(
-        `Plan finalised at revision ${head.revision.number}${r.unresolvedRisks ? ` with ${r.unresolvedRisks} open risk(s) noted` : ''}.`,
-        'ok',
-      );
-      void invalidate();
-    },
-    onError: (e: Error) => toast(e.message, 'risk'),
-  });
-
-  const comments = useQuery({
-    queryKey: ['comments', tripId],
-    queryFn: () =>
-      api<{
-        items: {
-          id: string;
-          body: string;
-          authorName: string;
-          mine: boolean;
-          createdAt: string;
-          resolvedAt: string | null;
-          anchorEventId: string | null;
-        }[];
-      }>(`/api/v1/trips/${tripId}/comments`),
-  });
-  const [comment, setComment] = useState('');
-  const postComment = useMutation({
-    mutationFn: () =>
-      api(`/api/v1/trips/${tripId}/comments`, {
-        method: 'POST',
-        json: { body: comment, branchId: head.branch.id },
-      }),
-    onSuccess: () => {
-      setComment('');
-      void qc.invalidateQueries({ queryKey: ['comments', tripId] });
-    },
-    onError: (e: Error) => toast(e.message, 'risk'),
-  });
-
-  const myVote = votes.data?.items.find((v) => v.subjectId === head.branch.id);
-  const currentApprovals =
-    approvals.data?.items.filter(
-      (a) => a.branchId === head.branch.id && a.revisionId === head.revision.id && a.valid,
-    ) ?? [];
-  const hard = head.evaluation.issues.filter((i) => i.severity === 'hard').length;
 
   return (
     <div className="space-y-6 text-sm">
@@ -451,134 +335,7 @@ export function GroupPanel({
         </form>
       </section>
 
-      <section aria-labelledby="decide-h">
-        <h3 id="decide-h" className="mb-2 font-display text-base font-semibold">
-          Decide together
-        </h3>
-        <p className="text-xs text-ink-400">
-          Votes and approvals are tied to revision {head.revision.number}. Rule:{' '}
-          {info.trip.decisionRule.replace(/_/g, ' ')}.
-        </p>
-        {canEdit(role) && (
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant={myVote?.mine === 1 ? 'light' : 'secondary'}
-              icon={<ThumbsUp className="size-4" />}
-              onClick={() => vote.mutate(1)}
-              aria-pressed={myVote?.mine === 1}
-            >
-              {myVote?.up ?? 0}
-            </Button>
-            <Button
-              size="sm"
-              variant={myVote?.mine === -1 ? 'light' : 'secondary'}
-              icon={<ThumbsDown className="size-4" />}
-              onClick={() => vote.mutate(-1)}
-              aria-pressed={myVote?.mine === -1}
-            >
-              {myVote?.down ?? 0}
-            </Button>
-            <span className="self-center text-xs text-ink-400">
-              {myVote
-                ? `${myVote.pending} not voted`
-                : `${votes.data?.eligibleVoters ?? 0} can vote`}
-            </span>
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<Check className="size-4" />}
-              busy={approve.isPending}
-              onClick={() => approve.mutate()}
-            >
-              Approve revision {head.revision.number}
-            </Button>
-          </div>
-        )}
-        <p className="mt-2 text-xs text-ink-300">
-          Approved by: {currentApprovals.map((a) => a.name).join(', ') || 'nobody yet'}
-        </p>
-        {canOrganize(role) && (
-          <div className="mt-3 rounded-2xl bg-white/5 p-3">
-            {hard > 0 && (
-              <Switch
-                id="ack"
-                label={`Finalise despite ${hard} hard conflict(s)`}
-                description="The risks stay visible on the plan."
-                checked={ack}
-                onChange={setAck}
-              />
-            )}
-            <Button
-              size="sm"
-              variant="light"
-              busy={finalize.isPending}
-              disabled={hard > 0 && !ack}
-              onClick={() => finalize.mutate()}
-            >
-              {info.trip.finalRevisionId === head.revision.id
-                ? 'Finalised ✓'
-                : `Finalise revision ${head.revision.number}`}
-            </Button>
-          </div>
-        )}
-      </section>
-
-      <section aria-labelledby="comments-h">
-        <h3 id="comments-h" className="mb-2 font-display text-base font-semibold">
-          Discussion
-        </h3>
-        <ul className="space-y-2">
-          {comments.data?.items.map((c) => (
-            <li
-              key={c.id}
-              className={`rounded-xl bg-white/5 p-2.5 ${c.resolvedAt ? 'opacity-60' : ''}`}
-            >
-              <p className="text-xs font-semibold text-ink-300">
-                {c.authorName} · {new Date(c.createdAt).toLocaleString('en-IN')}
-                {c.resolvedAt && ' · resolved'}
-              </p>
-              <p className="mt-0.5 whitespace-pre-wrap">{c.body}</p>
-              {!c.resolvedAt && canEdit(role) && (
-                <button
-                  className="mt-1 text-xs text-saffron hover:underline"
-                  onClick={() =>
-                    api(`/api/v1/trips/${tripId}/comments/${c.id}/resolve`, {
-                      method: 'POST',
-                    }).then(() => qc.invalidateQueries({ queryKey: ['comments', tripId] }))
-                  }
-                >
-                  Mark resolved
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-        {canEdit(role) && (
-          <form
-            className="mt-2 flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (comment.trim()) postComment.mutate();
-            }}
-          >
-            <label htmlFor="cmt" className="sr-only">
-              Add a comment
-            </label>
-            <input
-              id="cmt"
-              className={inputClass}
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              placeholder="Suggest a stop, ask a question…"
-              maxLength={4000}
-            />
-            <Button type="submit" variant="secondary" busy={postComment.isPending}>
-              Post
-            </Button>
-          </form>
-        )}
-      </section>
+      <Decisions tripId={tripId} info={info} head={head} />
     </div>
   );
 }

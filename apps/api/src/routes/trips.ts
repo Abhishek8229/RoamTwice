@@ -123,6 +123,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
         currency: trip.currency,
         zone: trip.zone,
         decisionRule: trip.decisionRule,
+        finalApproverMemberId: members.find((x) => x.userId === trip.finalApproverId)?.id ?? null,
         finalBranchId: trip.finalBranchId,
         finalRevisionId: trip.finalRevisionId,
         lastBranchId: trip.lastOpenedBranch,
@@ -162,11 +163,24 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
     const { tripId } = req.params as { tripId: string };
     await requireMember(db, tripId, user.id, 'organizer');
     const body = parse(TripPatchSchema, req.body);
+    let finalApproverId: string | null | undefined;
+    if (body.finalApproverMemberId !== undefined) {
+      if (body.finalApproverMemberId === null) finalApproverId = null;
+      else {
+        const target = await db.tripMember.findFirst({
+          where: { id: body.finalApproverMemberId, tripId, removedAt: null },
+        });
+        if (!target || !atLeast(target.role, 'organizer'))
+          throw errors.badRequest('The final approver must be the owner or an organizer');
+        finalApproverId = target.userId;
+      }
+    }
     const trip = await db.trip.update({
       where: { id: tripId },
       data: {
         title: body.title,
         decisionRule: body.decisionRule,
+        finalApproverId,
         ...(body.archived === undefined ? {} : { archivedAt: body.archived ? new Date() : null }),
       },
     });

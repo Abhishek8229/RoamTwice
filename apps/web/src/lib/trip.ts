@@ -13,6 +13,7 @@ export interface TripInfo {
     currency: string;
     zone: string;
     decisionRule: string;
+    finalApproverMemberId: string | null;
     finalBranchId: string | null;
     finalRevisionId: string | null;
     lastBranchId: string | null;

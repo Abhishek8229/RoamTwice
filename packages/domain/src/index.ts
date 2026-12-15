@@ -17,3 +17,4 @@ export * from './learn';
 export * from './generate';
 export * from './edits';
 export * from './replan';
+export * from './decisions';
