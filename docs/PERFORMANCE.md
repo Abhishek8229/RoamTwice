@@ -49,10 +49,27 @@ p95 seek feedback of 816 ms. The map now detects software renderers (and sustain
 than 50 ms) and switches to light graphics: no terrain or 3D buildings, 1× pixel ratio, no
 antialiasing. It tells the traveler and Settings can override it.
 
+## Collaboration load (`pnpm bench:collab 6 5 10`)
+
+Six trips with five signed-in members each (30 WebSockets on one API process), every member
+sending 20 cursor moves at about 10 Hz, then each trip's owner committing 10 edits while the other
+rooms do the same. Local production API, Postgres and Redis in Docker on the reference machine.
+
+| Measure                                         | Result                          |
+| ----------------------------------------------- | ------------------------------- |
+| Revision commit (request to response)           | p50 222 ms, p95 460 ms          |
+| Commit to every other member's socket           | p50 263 ms, p95 490 ms, max 676 |
+| Revisions delivered                             | 240 of 240 expected             |
+| Cursor fan-out (send to other members' sockets) | p50 13 ms, p95 55 ms            |
+
+The brief sets no numeric target here. Commit time is dominated by validation and a full engine
+evaluation inside the transaction. Sign-up of the 30 accounts is paced by auth rate limits and is
+not part of the measurement. A 10-room run was not completed: from one address the per-IP auth and
+invite limits stretch setup past 15 minutes.
+
 ## Known gaps
 
 - GPU playback reached 53.5 fps on an integrated GPU, below the 60 fps laptop target.
 - No real mid-range phone was available; the mobile figures come from emulation and CPU throttling,
   not a device.
 - No field data (p75 INP) exists; there is no deployment.
-- Collaboration load (many sockets per trip) has not been load-tested.
