@@ -35,6 +35,7 @@ export default function PublicPlanPage({ params }: { params: Promise<{ slug: str
     retry: false,
   });
   const [busy, setBusy] = useState(false);
+  const [reporting, setReporting] = useState(false);
   const result = useMemo(
     () => (q.data ? evaluate(q.data.snapshot, { budgets: {} }) : null),
     [q.data],
@@ -116,27 +117,17 @@ export default function PublicPlanPage({ params }: { params: Promise<{ slug: str
               <Button
                 variant="ghost"
                 icon={<Flag className="size-4" />}
-                onClick={async () => {
+                aria-expanded={reporting}
+                onClick={() => {
                   if (!session?.user) return requireSignIn();
-                  const reason = window.prompt(
-                    'Why are you reporting this plan? (spam, unsafe, privacy, copyright, other)',
-                    'privacy',
-                  );
-                  if (!reason) return;
-                  const r = ['spam', 'unsafe', 'privacy', 'copyright'].includes(reason)
-                    ? reason
-                    : 'other';
-                  await api(`/api/v1/public/plans/${slug}/report`, {
-                    method: 'POST',
-                    json: { reason: r, details: reason },
-                  });
-                  toast('Thanks — a moderator will review it.', 'ok');
+                  setReporting((v) => !v);
                 }}
               >
                 Report
               </Button>
             </div>
           </div>
+          {reporting && <ReportForm slug={slug} onDone={() => setReporting(false)} />}
           <Card>
             <Itinerary
               plan={q.data.snapshot}
@@ -152,5 +143,77 @@ export default function PublicPlanPage({ params }: { params: Promise<{ slug: str
         </>
       )}
     </AppShell>
+  );
+}
+
+const REPORT_REASONS = [
+  ['privacy', 'It shows private information'],
+  ['unsafe', 'It gives unsafe advice'],
+  ['spam', 'Spam or advertising'],
+  ['copyright', 'It copies someone else’s work'],
+  ['other', 'Something else'],
+] as const;
+
+function ReportForm({ slug, onDone }: { slug: string; onDone: () => void }) {
+  const [reason, setReason] = useState<(typeof REPORT_REASONS)[number][0]>('privacy');
+  const [details, setDetails] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <Card className="mb-4">
+      <form
+        aria-label="Report this plan"
+        className="space-y-3 text-sm"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          try {
+            await api(`/api/v1/public/plans/${slug}/report`, {
+              method: 'POST',
+              json: { reason, ...(details.trim() ? { details: details.trim() } : {}) },
+            });
+            toast('Thanks. A moderator will review it.', 'ok');
+            onDone();
+          } catch (err) {
+            toast((err as Error).message, 'risk');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <fieldset>
+          <legend className="font-semibold">What is wrong with this plan?</legend>
+          <div className="mt-2 space-y-1">
+            {REPORT_REASONS.map(([id, label]) => (
+              <label key={id} className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="report-reason"
+                  checked={reason === id}
+                  onChange={() => setReason(id)}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <label className="block">
+          <span className="text-xs text-ink-300">Details (optional)</span>
+          <textarea
+            className="mt-1 min-h-20 w-full rounded-2xl border border-white/10 bg-ink-800 p-3"
+            maxLength={1000}
+            value={details}
+            onChange={(e) => setDetails(e.target.value)}
+          />
+        </label>
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" size="sm" busy={busy}>
+            Send report
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={onDone}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </Card>
   );
 }

@@ -8,6 +8,7 @@ import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { sanitizeForPublic } from '../services/privacy';
 import { createTrip } from '../services/trips';
+import { isModerator } from '../lib/moderation';
 
 function seasonOf(date: string | undefined): string {
   const m = date ? Number(date.slice(5, 7)) : 0;
@@ -47,12 +48,6 @@ export function publicSnapshot(
 
 export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () => void) {
   const { db } = deps;
-  const moderators = new Set(
-    (process.env.MODERATOR_EMAILS ?? '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
-  );
 
   app.post('/api/v1/trips/:tripId/publications/preview', async (req) => {
     const user = await requireUser(deps, req);
@@ -325,10 +320,12 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.get('/api/v1/moderation/reports', async (req) => {
     const user = await requireUser(deps, req);
-    if (!moderators.has(user.email.toLowerCase())) throw errors.notFound();
+    if (!isModerator(user.email)) throw errors.notFound();
     const rows = await db.report.findMany({
       where: { status: 'open' },
-      include: { publication: { select: { slug: true, title: true, status: true } } },
+      include: {
+        publication: { select: { slug: true, title: true, status: true, createdAt: true } },
+      },
       orderBy: { createdAt: 'asc' },
       take: 100,
     });
@@ -337,11 +334,13 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.post('/api/v1/moderation/reports/:reportId', async (req) => {
     const user = await requireUser(deps, req);
-    if (!moderators.has(user.email.toLowerCase())) throw errors.notFound();
+    if (!isModerator(user.email)) throw errors.notFound();
     const { reportId } = req.params as { reportId: string };
     const { action } = (req.body ?? {}) as { action?: 'hide' | 'dismiss' };
     const rep = await db.report.findUnique({ where: { id: reportId } });
-    if (!rep || !action) throw errors.badRequest();
+    if (!rep || (action !== 'hide' && action !== 'dismiss'))
+      throw errors.badRequest('Choose hide or dismiss');
+    if (rep.status !== 'open') return { done: true, alreadyResolved: true };
     await db.$transaction([
       db.report.update({
         where: { id: reportId },

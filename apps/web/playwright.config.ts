@@ -33,6 +33,11 @@ export default defineConfig({
     {
       command: 'pnpm --filter @roamtwice/api start',
       url: 'http://localhost:4000/api/v1/health/live',
+      // A fixed moderator account for the moderation journey (only for this test server).
+      env: {
+        ...(process.env as Record<string, string>),
+        MODERATOR_EMAILS: 'moderator@e2e.example.test',
+      },
       reuseExistingServer: reuse,
       timeout: 120_000,
       cwd: '../..',

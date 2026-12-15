@@ -126,6 +126,7 @@ resource "aws_ecs_task_definition" "api" {
       { name = "SMTP_SECURE", value = "false" },
       { name = "MAIL_FROM", value = var.mail_from },
       { name = "WEATHER_MODE", value = "fixture" },
+      { name = "MODERATOR_EMAILS", value = var.moderator_emails },
       { name = "OPTIMIZER_URL", value = var.services.optimizer.desired_count > 0 ? "http://optimizer:8090" : "" },
     ])
     secrets = [for k in ["DATABASE_URL", "REDIS_URL", "BETTER_AUTH_SECRET", "APP_ENCRYPTION_KEY", "METRICS_TOKEN", "SMTP_USER", "SMTP_PASSWORD"] : local.secret[k]]

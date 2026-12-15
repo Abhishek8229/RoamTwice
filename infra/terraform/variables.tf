@@ -148,3 +148,9 @@ variable "mail_from" {
   type        = string
   default     = ""
 }
+
+variable "moderator_emails" {
+  description = "Comma-separated emails allowed to review reports at /moderation."
+  type        = string
+  default     = ""
+}

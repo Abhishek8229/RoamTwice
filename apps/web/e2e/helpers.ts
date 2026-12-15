@@ -6,8 +6,11 @@ const MAILPIT = process.env.MAILPIT_URL ?? 'http://localhost:28025';
 export async function signUpVerified(
   context: BrowserContext,
   name: string,
+  fixedEmail?: string,
 ): Promise<{ email: string }> {
-  const email = `${name.toLowerCase()}-${Date.now()}-${Math.floor(Math.random() * 1e4)}@example.test`;
+  const email =
+    fixedEmail ??
+    `${name.toLowerCase()}-${Date.now()}-${Math.floor(Math.random() * 1e4)}@example.test`;
   const password = 'correct-horse-battery-staple';
   const req = context.request;
   // Auth endpoints are rate limited per IP (every test runs from 127.0.0.1); wait out a 429 rather than disabling the limit.
@@ -17,9 +20,17 @@ export async function signUpVerified(
       headers: { origin: 'http://localhost:3000' },
     }),
   );
-  if (!r.ok()) throw new Error(`sign-up failed: ${r.status()} ${await r.text()}`);
-  const link = await waitForLink(req, email);
-  await req.get(link, { maxRedirects: 0 }).catch(() => undefined);
+  // A fixed address (e.g. a configured moderator) may already exist from an earlier local run.
+  const existing = !!fixedEmail && !r.ok() && /exist/i.test(await r.text());
+  if (!r.ok() && !existing) throw new Error(`sign-up failed: ${r.status()} ${await r.text()}`);
+  if (!existing) {
+    // Sign-up does not reveal whether an address exists, so a fixed address may get no new mail.
+    const link = await waitForLink(req, email).catch((e: Error) => {
+      if (!fixedEmail) throw e;
+      return null;
+    });
+    if (link) await req.get(link, { maxRedirects: 0 }).catch(() => undefined);
+  }
   const s = await politely(() =>
     req.post('/api/auth/sign-in/email', {
       data: { email, password },
