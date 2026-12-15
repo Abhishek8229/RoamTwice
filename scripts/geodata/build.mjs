@@ -11,7 +11,8 @@
  *     International boundary lines are deliberately NOT drawn (disputed-border sensitivity).
  *   - OpenStreetMap via Overpass API (© OpenStreetMap contributors, ODbL 1.0):
  *     Jaipur roads/buildings/water for the street-level sample and shortest-path routes,
- *     Delhi–Jaipur rail and Agra–Jaipur road corridors for intercity legs.
+ *     Delhi–Jaipur rail and Agra–Jaipur road corridors for intercity legs, and the named POIs
+ *     (sights, viewpoints, food) of the destination catalog (CATALOG_DESTINATIONS below).
  * Outputs:
  *   apps/web/public/geo/*.geojson
  *   packages/fixtures/src/geo/jaipur-routes.osm.json
@@ -620,17 +621,138 @@ const CATALOG_DESTINATIONS = [
   { id: 'varanasi', name: 'Varanasi', bbox: [25.25, 82.94, 25.39, 83.06] },
   // Taj Mahal, Agra Fort, Itimad-ud-Daulah, Mehtab Bagh and Sikandra.
   { id: 'agra', name: 'Agra', bbox: [27.12, 77.93, 27.24, 78.08] },
+  // `name` is what travelers type (it matches the intake parser's destination list); `places` are
+  // the OSM place names used to find the stay-area centre when they differ from `name`.
+  // North Goa: Panaji, Old Goa, Fort Aguada and the Candolim–Calangute–Baga–Anjuna–Vagator coast.
+  { id: 'goa', name: 'Goa', places: ['Panaji', 'Panjim'], bbox: [15.45, 73.72, 15.62, 73.93] },
+  // Fort Kochi, Mattancherry and Ernakulam.
+  { id: 'kochi', name: 'Kochi', places: ['Kochi', 'Cochin'], bbox: [9.9, 76.22, 10.03, 76.33] },
+  // Munnar town, tea estates, Mattupetty and Eravikulam (Rajamala).
+  { id: 'munnar', name: 'Munnar', bbox: [10.0, 76.98, 10.2, 77.15] },
+  // Alappuzha town, beach and the Punnamada / Vembanad backwaters.
+  {
+    id: 'alleppey',
+    name: 'Alleppey',
+    places: ['Alappuzha', 'Alleppey'],
+    bbox: [9.43, 76.29, 9.56, 76.42],
+  },
+  // Ooty town, lake, botanical garden and Doddabetta.
+  {
+    id: 'ooty',
+    name: 'Ooty',
+    places: ['Ooty', 'Udhagamandalam'],
+    bbox: [11.35, 76.62, 11.47, 76.78],
+  },
+  // Mysuru city, Chamundi Hill, Srirangapatna and Brindavan Gardens.
+  {
+    id: 'mysuru',
+    name: 'Mysuru',
+    places: ['Mysuru', 'Mysore'],
+    bbox: [12.24, 76.56, 12.44, 76.72],
+  },
+  // Hampi ruins, Kamalapura and Anegundi across the Tungabhadra.
+  { id: 'hampi', name: 'Hampi', bbox: [15.29, 76.42, 15.37, 76.51] },
+  // Puducherry town and Auroville.
+  {
+    id: 'pondicherry',
+    name: 'Pondicherry',
+    places: ['Puducherry', 'Pondicherry'],
+    bbox: [11.88, 79.76, 12.03, 79.87],
+  },
+  // Darjeeling town, Ghoom, Batasia Loop and Tiger Hill.
+  { id: 'darjeeling', name: 'Darjeeling', bbox: [26.98, 88.22, 27.08, 88.31] },
+  // Gangtok, Enchey, Hanuman Tok and Rumtek.
+  { id: 'gangtok', name: 'Gangtok', bbox: [27.27, 88.54, 27.39, 88.66] },
+  // Shimla, Mashobra and Kufri.
+  { id: 'shimla', name: 'Shimla', bbox: [31.06, 77.1, 31.14, 77.28] },
+  // Dharamshala, McLeod Ganj, Bhagsu, Naddi and Norbulingka.
+  {
+    id: 'dharamshala',
+    name: 'Dharamshala',
+    places: ['Dharamshala', 'Dharamsala'],
+    bbox: [32.17, 76.27, 32.28, 76.37],
+  },
+  // Golden Temple and the walled city (Wagah border is 30 km out and not included).
+  { id: 'amritsar', name: 'Amritsar', bbox: [31.58, 74.82, 31.69, 74.93] },
+  // Mehrangarh, Umaid Bhawan and Mandore.
+  { id: 'jodhpur', name: 'Jodhpur', bbox: [26.2, 72.97, 26.37, 73.1] },
+  // Fort, Gadisar Lake and Bada Bagh (Sam dunes are 40 km out and not included).
+  { id: 'jaisalmer', name: 'Jaisalmer', bbox: [26.87, 70.86, 26.97, 70.96] },
+  { id: 'pushkar', name: 'Pushkar', bbox: [26.45, 74.5, 26.52, 74.6] },
+  // Western, Eastern and Southern temple groups.
+  { id: 'khajuraho', name: 'Khajuraho', bbox: [24.8, 79.88, 24.9, 80.0] },
+  // Leh town, Shanti Stupa, Spituk and Thiksey.
+  { id: 'leh', name: 'Leh', bbox: [34.04, 77.5, 34.2, 77.7] },
+  // South Mumbai: Colaba, Fort, Marine Drive, Malabar Hill and Worli. The OSM city node sits in
+  // Sion, outside this box, so the stay area is the box centre (Mumbai Central).
+  { id: 'mumbai', name: 'Mumbai', bbox: [18.89, 72.79, 19.05, 72.87] },
+  // Central Bengaluru: Cubbon Park, Lalbagh, Bangalore Palace, Basavanagudi, ISKCON.
+  {
+    id: 'bengaluru',
+    name: 'Bengaluru',
+    places: ['Bengaluru', 'Bangalore'],
+    bbox: [12.91, 77.53, 13.04, 77.65],
+  },
+  // Charminar old city, Golconda, Qutb Shahi tombs and Hussain Sagar.
+  { id: 'hyderabad', name: 'Hyderabad', bbox: [17.33, 78.38, 17.45, 78.51] },
+  // Central Kolkata from Kalighat to Dakshineswar and Belur Math.
+  { id: 'kolkata', name: 'Kolkata', bbox: [22.5, 88.3, 22.67, 88.4] },
+  // Central Chennai: Fort St George, Marina, Mylapore, Besant Nagar and Guindy.
+  { id: 'chennai', name: 'Chennai', bbox: [12.98, 80.2, 13.11, 80.3] },
+  // Mahabaleshwar plateau points, Venna Lake, Pratapgad and Panchgani (most mapped places to eat).
+  { id: 'mahabaleshwar', name: 'Mahabaleshwar', bbox: [17.88, 73.56, 17.99, 73.83] },
+  // Madikeri and surroundings (Abbey Falls, Raja's Seat).
+  {
+    id: 'coorg',
+    name: 'Coorg',
+    places: ['Madikeri', 'Mercara'],
+    bbox: [12.36, 75.66, 12.49, 75.8],
+  },
 ];
-const MOUNTAIN_DESTINATIONS = new Set(['rishikesh', 'mussoorie', 'kasol', 'manali']);
+const MOUNTAIN_DESTINATIONS = new Set([
+  'rishikesh',
+  'mussoorie',
+  'kasol',
+  'manali',
+  'munnar',
+  'ooty',
+  'darjeeling',
+  'gangtok',
+  'shimla',
+  'dharamshala',
+  'leh',
+  'mahabaleshwar',
+  'coorg',
+]);
 const CATALOG_LIMIT = 35;
 const FOOD_MAX = 8;
 const FOOD_MIN = 4;
 const OUTDOOR_MIN = 2;
 /** Soft cap per category so e.g. dozens of mapped viewpoints do not crowd out everything else. */
 const CATEGORY_SOFT_MAX = 12;
+const NOT_A_SIGHT_LEISURE = new Set([
+  'resort',
+  'swimming_pool',
+  'stadium',
+  'sports_centre',
+  'fitness_centre',
+  'pitch',
+]);
+/** Individually reviewed OSM elements that are not places to visit (spam, vandalism). */
+const EXCLUDED_OSM = new Set([
+  // A US beauty business (address in Tempe, Arizona) mapped as a park in Amritsar.
+  'node/5956566634',
+]);
+/** A bare named park (no wiki link, hours or tourism tag): a neighbourhood park, used only to fill. */
+const neighbourhoodPark = (t) =>
+  t.leisure === 'park' &&
+  !(t.wikidata || t.wikipedia || t.wikimedia_commons || t.opening_hours || t.tourism || t.historic);
 
-function poiQuery([s, w, n, e], name) {
-  const nameRe = name.replace(/[^A-Za-z ]/g, '');
+/** OSM place names that identify the destination's own town (stay-area centre). */
+const placeNames = (dest) => dest.places ?? [dest.name];
+
+function poiQuery([s, w, n, e], names) {
+  const nameRe = names.map((x) => x.replace(/[^A-Za-z ]/g, '')).join('|');
   return `[out:json][timeout:100][bbox:${s},${w},${n},${e}];
 (
   nwr["tourism"~"^(attraction|viewpoint|museum|gallery|zoo|theme_park)$"]["name"];
@@ -716,7 +838,9 @@ function classifyPoi(t, mountain) {
   if (t.tourism === 'attraction' && /\bghat\b/i.test(t.name ?? ''))
     return { kind: 'attraction', category: 'ghat', tags: ['culture', 'peaceful'] };
   if (t.tourism === 'attraction') return culture(t.historic ? 'historic site' : 'attraction');
-  if (t.bridge && t.wikidata) return culture('bridge');
+  // Notable bridges only; not rail lines, expressways, flyovers or their ramps.
+  if (t.bridge && t.wikidata && !/\b(line|expressway|flyover|ramp)\b/i.test(t.name ?? ''))
+    return culture('bridge');
   return null;
 }
 
@@ -757,15 +881,17 @@ const normName = (s) =>
 
 const GENERIC = new Set(
   normName(
-    'park garden gate entrance no ghat viewpoint view point valley waterfall falls temple mandir gurudwara gurdwara mosque church cafe restaurant market aarti children',
+    'park garden gate entrance no ghat viewpoint view views point valley waterfall falls temple mandir gurudwara gurdwara mosque church cafe cafeteria restaurant market aarti children main square pit plinth sculpture statue column cemetery prayer wheel wheels tea jeep safari stunning',
   ).split(' '),
 );
 /** Names that say nothing ("Gurudwara", "entrance gate 1", "Manali viewpoint", "Zoo Ticket Office"). */
-function genericName(name, destName, kind) {
+function genericName(name, destNames, kind) {
   if (/\b(entrance|gate (no\.? )?\d+|parking|toilets?|ticket)\b/i.test(name)) return true;
+  // Signposts mapped as the place itself ("Street to Tribal museum").
+  if (/^(street|road|way|path) to\b/i.test(name)) return true;
   // Park furniture and park gates mapped as their own named parks ("slide", "... vatika gate").
   if (kind === 'outdoor' && /\b(gate|slide|swing)\b/i.test(name)) return true;
-  const own = new Set(normName(destName).split(' '));
+  const own = new Set(destNames.flatMap((x) => normName(x).split(' ')));
   return normName(name)
     .split(' ')
     .every((x) => GENERIC.has(x) || own.has(x) || /^\d+$/.test(x));
@@ -796,11 +922,12 @@ function curateDestination(dest, osm) {
 
   // Stay area: the destination's own place node (city > town > village), nearest the bbox centre.
   const rank = { city: 0, town: 1, village: 2 };
+  const ownNames = new Set(placeNames(dest).map(normName));
   const placeNodes = osm.elements
     .filter((el) => {
       const t = el.tags ?? {};
       if (el.type !== 'node' || !(t.place in rank)) return false;
-      return [t.name, t['name:en']].some((x) => x && normName(x) === normName(dest.name));
+      return [t.name, t['name:en']].some((x) => x && ownNames.has(normName(x)));
     })
     .sort(
       (a, b) =>
@@ -813,6 +940,10 @@ function curateDestination(dest, osm) {
   for (const el of osm.elements) {
     const t = el.tags ?? {};
     if (t.place && !t.tourism && !t.historic) continue;
+    if (EXCLUDED_OSM.has(`${el.type}/${el.id}`)) continue;
+    // Resorts, pools and stadiums tagged as attractions; rail lines tagged as historic sites.
+    if (NOT_A_SIGHT_LEISURE.has(t.leisure)) continue;
+    if (t.railway && !t.tourism) continue;
     const name = (t['name:en'] || t.name || '').trim();
     if (!name) continue;
     const lon = el.lon ?? el.center?.lon;
@@ -823,7 +954,7 @@ function curateDestination(dest, osm) {
     const cls = classifyPoi(t, mountain);
     if (!cls) continue;
     const norm = normName(name);
-    if (!norm || genericName(name, dest.name, cls.kind)) continue;
+    if (!norm || genericName(name, [dest.name, ...placeNames(dest)], cls.kind)) continue;
     const variants = new Set(
       [t.name, t['name:en'], t.alt_name, t.official_name, t.old_name]
         .filter(Boolean)
@@ -843,7 +974,7 @@ function curateDestination(dest, osm) {
         openingHours: t.opening_hours ?? null,
       },
       score: scorePoi(t),
-      fallback: t.amenity === 'place_of_worship' && !notableWorship(t),
+      fallback: (t.amenity === 'place_of_worship' && !notableWorship(t)) || neighbourhoodPark(t),
       richness: Object.keys(t).length,
       norm,
       variants,
@@ -917,7 +1048,7 @@ function curateDestination(dest, osm) {
     zone: 'Asia/Kolkata',
     center: centre,
     bbox: dest.bbox,
-    stay: { name: `Central ${dest.name} (stay area)`, lngLat: centre },
+    stay: { name: `Central ${placeNames(dest)[0]} (stay area)`, lngLat: centre },
     pois,
   };
 }
@@ -943,7 +1074,7 @@ async function catalog() {
     try {
       const osm = await cached(`osm_poi_${dest.id}.json`, () => {
         fetched = true;
-        return overpass(poiQuery(dest.bbox, dest.name), { timeoutMs: 120000 });
+        return overpass(poiQuery(dest.bbox, placeNames(dest)), { timeoutMs: 120000 });
       });
       const entry = curateDestination(dest, osm);
       const counts = {};

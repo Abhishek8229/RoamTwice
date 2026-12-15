@@ -377,7 +377,9 @@ function buildItinerary(
   const sights = cat.pois.filter(
     (p) => p.kind !== 'food' && p.kind !== 'cafe' && !banned.has(p.id),
   );
-  const food = cat.pois.filter((p) => p.kind === 'food' || p.kind === 'cafe');
+  const food = cat.pois.filter(
+    (p) => (p.kind === 'food' || p.kind === 'cafe') && !banned.has(p.id),
+  );
   const score = (p: CatalogPoi) =>
     p.tags.filter((t) => interests.has(t)).length * 3 +
     (p.wikidata ? 2 : 0) +
@@ -761,8 +763,13 @@ export function generateItinerary(req: GenerateRequest): GeneratedItinerary {
       for (const id of i.eventIds) {
         const e = byId.get(id);
         if (!e) continue;
-        // A place closed on its day is swapped for another; an overrun day loses its last stop.
-        if (i.ruleId === 'R-PLACE-CLOSED' || i.ruleId === 'R-TIME-LAST-ENTRY') {
+        // A place that is closed, past last entry or closing too soon for a visit is swapped for
+        // another (lunch spots included); an otherwise overrun day loses its last stop.
+        if (
+          i.ruleId === 'R-PLACE-CLOSED' ||
+          i.ruleId === 'R-TIME-LAST-ENTRY' ||
+          i.ruleId === 'R-TIME-CLOSING'
+        ) {
           if (e.placeId) banned.add(e.placeId);
         } else cuts[e.dayId] = (cuts[e.dayId] ?? 0) + 1;
       }

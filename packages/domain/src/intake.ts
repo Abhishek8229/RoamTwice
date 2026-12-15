@@ -132,7 +132,38 @@ const DESTINATIONS = [
   'Coorg',
   'Pondicherry',
   'Hampi',
+  'Kochi',
+  'Alleppey',
+  'Ooty',
+  'Mysuru',
+  'Gangtok',
+  'Dharamshala',
+  'Amritsar',
+  'Jodhpur',
+  'Jaisalmer',
+  'Pushkar',
+  'Khajuraho',
+  'Mumbai',
+  'Bengaluru',
+  'Hyderabad',
+  'Kolkata',
+  'Chennai',
+  'Mahabaleshwar',
 ];
+/** Other names travelers use, mapped to the catalog name. */
+const DESTINATION_ALIASES: Record<string, string> = {
+  cochin: 'Kochi',
+  alappuzha: 'Alleppey',
+  udhagamandalam: 'Ooty',
+  mysore: 'Mysuru',
+  puducherry: 'Pondicherry',
+  'mcleod ganj': 'Dharamshala',
+  bombay: 'Mumbai',
+  bangalore: 'Bengaluru',
+  calcutta: 'Kolkata',
+  madras: 'Chennai',
+  madikeri: 'Coorg',
+};
 const NUMBER_WORDS: Record<string, number> = {
   one: 1,
   a: 1,
@@ -407,11 +438,19 @@ export function interpretPrompt(prompt: string): Interpretation {
 
   let destination: Extracted<string> | undefined;
   const dest = new RegExp(
-    `\\b(?:to|in|visit|visiting|go to|trip to)\\s+(${DESTINATIONS.join('|')})\\b`,
+    `\\b(?:to|in|visit|visiting|go to|trip to)\\s+(${[...DESTINATIONS, ...Object.keys(DESTINATION_ALIASES)].join('|')})\\b`,
     'i',
   ).exec(text);
   if (dest && !origins.some((o) => o.value.city.toLowerCase() === dest[1]!.toLowerCase()))
-    destination = { value: dest[1]!, span: mark(dest[0]), confidence: 'high', kind: 'soft' };
+    destination = {
+      value:
+        DESTINATION_ALIASES[dest[1]!.toLowerCase()] ??
+        DESTINATIONS.find((d) => d.toLowerCase() === dest[1]!.toLowerCase()) ??
+        dest[1]!,
+      span: mark(dest[0]),
+      confidence: 'high',
+      kind: 'soft',
+    };
 
   let budgetFirst: Extracted<BudgetFirstIntent> | undefined;
   if (budget && budgetPerPerson && !destination) {
