@@ -72,10 +72,34 @@ function port(p) {
     });
   });
 }
+// Windows (Hyper-V / WinNAT) reserves dynamic TCP port ranges that move after a reboot. Docker then
+// cannot publish a service port and the container starts without it, so check explicitly.
+if (process.platform === 'win32') {
+  const out = version('netsh', ['interface', 'ipv4', 'show', 'excludedportrange', 'protocol=tcp']);
+  const ranges = [...(out ?? '').matchAll(/^\s*(\d+)\s+(\d+)/gm)].map((m) => [+m[1], +m[2]]);
+  for (const [name, p, envVar] of [
+    ['Postgres', 55432, 'POSTGRES_PORT'],
+    ['Redis', 56379, 'REDIS_PORT'],
+    ['S3 (SeaweedFS)', 38333, 'S3_PORT'],
+    ['Mailpit SMTP', 51025, 'SMTP_PORT'],
+    ['Mailpit UI', 58025, 'MAILPIT_UI_PORT'],
+    ['Web', 3000, 'WEB_PORT'],
+    ['API', 4000, 'API_PORT'],
+  ]) {
+    const hit = ranges.find(([a, b]) => p >= a && p <= b);
+    check(
+      `${name} port ${p} not reserved by Windows`,
+      !hit,
+      hit &&
+        `Port ${p} is inside the excluded range ${hit[0]}-${hit[1]}. Set ${envVar} (and the matching URL) in .env to a free port, or restart the "winnat" service.`,
+    );
+  }
+}
+
 for (const [name, p] of [
   ['Postgres', 55432],
   ['Redis', 56379],
-  ['S3 (SeaweedFS)', 58333],
+  ['S3 (SeaweedFS)', 38333],
   ['Mailpit SMTP', 51025],
 ]) {
   check(`${name} on :${p}`, await port(p), 'pnpm infra:up');

@@ -24,6 +24,7 @@
     "@roamtwice/domain": "workspace:*",
     "@roamtwice/fixtures": "workspace:*",
     "@roamtwice/simulation": "workspace:*",
+    "@roamtwice/story": "workspace:*",
     "@tanstack/react-query": "^5.108.7",
     "better-auth": "^1.7.30",
     "clsx": "^2.1.1",

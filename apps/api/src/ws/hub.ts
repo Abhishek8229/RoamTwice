@@ -201,7 +201,7 @@ export function createHub(
   }
 
   return {
-    attach(socket: WebSocket, user: { id: string; name: string }) {
+    attach(socket: WebSocket, user: { id: string; name: string }, early: readonly string[] = []) {
       const c: Client = {
         id: randomUUID(),
         userId: user.id,
@@ -215,7 +215,15 @@ export function createHub(
       clients.set(c.id, c);
       wsConnections.inc();
       send(c, envelope('hello', { clientId: c.id, protocol: 'roamtwice.v1' }));
-      socket.on('message', (data) => void onMessage(c, String(data)).catch(() => undefined));
+      // Process buffered messages in order, then live ones, one at a time.
+      let chain = Promise.resolve();
+      const enqueue = (raw: string) => {
+        chain = chain
+          .then(() => onMessage(c, raw))
+          .catch((err) => log.warn({ err: (err as Error).message }, 'ws message failed'));
+      };
+      for (const raw of early) enqueue(raw);
+      socket.on('message', (data) => enqueue(String(data)));
       socket.on('close', () => {
         for (const t of [...c.trips.keys()]) leave(c, t);
         clients.delete(c.id);

@@ -161,7 +161,7 @@ export function SandboxSimulator({ sampleId }: { sampleId: string }) {
               <h1 className="truncate font-display text-lg font-semibold leading-tight">
                 {plan.title.replace(' (sample)', '')}
               </h1>
-              <p className="truncate text-xs text-ink-300">{sample.blurb}</p>
+              <p className="hidden truncate text-xs text-ink-300 sm:block">{sample.blurb}</p>
             </div>
             <Badge tone="sample">Sample</Badge>
           </div>
@@ -175,7 +175,9 @@ export function SandboxSimulator({ sampleId }: { sampleId: string }) {
             >
               Use as my starting point
             </Button>
-            <span className="text-[11px] text-ink-400">Guest mode · nothing is booked</span>
+            <span className="hidden text-[11px] text-ink-400 sm:inline">
+              Guest mode · nothing is booked
+            </span>
           </div>
         </div>
       }

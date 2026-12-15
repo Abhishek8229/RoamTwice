@@ -25,7 +25,7 @@ Windows (native PowerShell), macOS and Linux are supported.
 git clone https://github.com/Abhishek8229/RoamTwice.git && cd RoamTwice
 pnpm install --frozen-lockfile
 cp .env.example .env          # then replace BETTER_AUTH_SECRET and APP_ENCRYPTION_KEY (see comments)
-pnpm doctor                   # checks prerequisites and services without printing secrets
+pnpm run doctor               # checks prerequisites, ports and services without printing secrets
 pnpm infra:up                 # Postgres 17 + PostGIS + pgvector, Redis, SeaweedFS (S3), Mailpit
 pnpm db:generate && pnpm db:migrate && pnpm db:seed
 pnpm dev                      # web :3000, API :4000, worker

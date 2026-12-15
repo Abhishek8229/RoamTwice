@@ -193,7 +193,7 @@ export function Simulator(p: SimulatorProps) {
     <Tabs.Root value={tab} onValueChange={setTab} className="flex h-full min-h-0 flex-col">
       <Tabs.List
         aria-label="Trip panels"
-        className="flex shrink-0 gap-1 overflow-x-auto border-b border-white/8 px-3 pb-2"
+        className="flex shrink-0 flex-wrap gap-1 border-b border-white/8 px-3 pb-2"
       >
         {[
           { id: 'whatif', label: 'What if' },
@@ -205,7 +205,7 @@ export function Simulator(p: SimulatorProps) {
           <Tabs.Trigger
             key={t.id}
             value={t.id}
-            className="h-10 shrink-0 rounded-pill px-3.5 text-sm font-semibold text-ink-300 transition-colors hover:text-white data-[state=active]:bg-white data-[state=active]:text-ink-950"
+            className="h-9 shrink-0 rounded-pill px-3 text-sm font-semibold text-ink-300 transition-colors hover:text-white data-[state=active]:bg-white data-[state=active]:text-ink-950"
           >
             {t.label}
           </Tabs.Trigger>
@@ -317,43 +317,47 @@ export function Simulator(p: SimulatorProps) {
         <div className="shrink-0">{p.header}</div>
         <div className="glass min-h-0 flex-1 rounded-card pt-3 shadow-float">{panel}</div>
       </aside>
-      {/* Mobile bottom sheet */}
-      <aside
-        className={clsx(
-          'glass absolute inset-x-0 z-30 rounded-t-[1.75rem] pt-2 shadow-float transition-[height] duration-300 md:hidden',
-          sheet === 'peek' ? 'h-[3.5rem]' : sheet === 'half' ? 'h-[55dvh]' : 'h-[88dvh]',
-          'bottom-[10.5rem]',
-        )}
-        aria-label="Trip controls"
-      >
-        <div className="flex items-center justify-between px-4">
-          <button
-            className="mx-auto flex h-10 items-center gap-2 rounded-pill px-4 text-sm font-semibold"
-            onClick={() => setSheet(sheet === 'peek' ? 'half' : sheet === 'half' ? 'full' : 'peek')}
-            aria-expanded={sheet !== 'peek'}
-          >
+      {/* Mobile: panels open as a sheet over the map; the dock stays compact */}
+      {sheet !== 'peek' && (
+        <aside
+          className="fixed inset-x-0 bottom-0 top-[18dvh] z-40 border-t border-white/10 bg-ink-900 flex flex-col rounded-t-[1.75rem] pt-2 shadow-float md:hidden"
+          aria-label="Trip controls"
+        >
+          <div className="flex items-center justify-between px-4 pb-1">
             <span className="h-1 w-10 rounded-full bg-white/30" aria-hidden />
-            {sheet === 'peek' ? (
-              <>
-                <ChevronUp className="size-4" /> What if · Itinerary · Costs
-              </>
-            ) : (
-              <>
-                <ChevronDown className="size-4" /> {sheet === 'half' ? 'Expand' : 'Collapse'}
-              </>
-            )}
-          </button>
-        </div>
-        {sheet !== 'peek' && <div className="h-[calc(100%-3rem)]">{panel}</div>}
-      </aside>
-
+            <button
+              className="flex h-10 items-center gap-1 rounded-pill px-3 text-sm font-semibold hover:bg-white/10"
+              onClick={() => setSheet('peek')}
+            >
+              <ChevronDown className="size-4" /> Back to the map
+            </button>
+          </div>
+          <div className="min-h-0 flex-1">{panel}</div>
+        </aside>
+      )}
       {/* Playback dock */}
       <section
         className="glass absolute inset-x-3 bottom-3 z-30 rounded-card px-3 pb-3 pt-2 shadow-float md:left-[26.5rem]"
         aria-label="Playback"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="ghost" onClick={() => jumpDay(-1)} aria-label="Previous day">
+          <Button
+            size="sm"
+            variant="secondary"
+            className="md:hidden"
+            onClick={() => setSheet('half')}
+            aria-expanded={sheet !== 'peek'}
+            icon={<ChevronUp className="size-4" />}
+          >
+            Panels
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="max-md:hidden"
+            onClick={() => jumpDay(-1)}
+            aria-label="Previous day"
+          >
             <SkipBack className="size-4" />
           </Button>
           <Button
@@ -366,7 +370,13 @@ export function Simulator(p: SimulatorProps) {
             {playing ? <Pause className="size-4" /> : <Play className="size-4" />}
             {playing ? 'Pause' : 'Play'}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => jumpDay(1)} aria-label="Next day">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="max-md:hidden"
+            onClick={() => jumpDay(1)}
+            aria-label="Next day"
+          >
             <SkipForward className="size-4" />
           </Button>
           <label className="sr-only" htmlFor="speed">
@@ -383,7 +393,7 @@ export function Simulator(p: SimulatorProps) {
                   SPEEDS.find((x) => x.id === e.target.value)!.value(index.end - index.start),
                 );
             }}
-            className="h-9 rounded-pill border border-white/10 bg-ink-800 px-3 text-xs font-semibold"
+            className="h-9 max-w-[8.5rem] rounded-pill border border-white/10 bg-ink-800 px-3 text-xs font-semibold md:max-w-none"
           >
             {SPEEDS.map((s) => (
               <option key={s.id} value={s.id}>
@@ -400,7 +410,7 @@ export function Simulator(p: SimulatorProps) {
               id="follow"
               value={follow ?? ''}
               onChange={(e) => setFollow(e.target.value || null)}
-              className="h-9 rounded-pill border border-white/10 bg-ink-800 px-3 text-xs font-semibold"
+              className="h-9 max-w-[8.5rem] rounded-pill border border-white/10 bg-ink-800 px-3 text-xs font-semibold md:max-w-none"
             >
               <option value="">Free camera</option>
               {p.plan.travelers
@@ -415,6 +425,7 @@ export function Simulator(p: SimulatorProps) {
           <Button
             size="sm"
             variant="ghost"
+            className="max-md:hidden"
             onClick={() => mapRef.current?.fitTrip()}
             aria-label="Show the whole trip"
           >
@@ -423,6 +434,7 @@ export function Simulator(p: SimulatorProps) {
           <Button
             size="sm"
             variant="ghost"
+            className="max-md:hidden"
             onClick={() => {
               setFollow(null);
               mapRef.current?.recenter();
@@ -507,7 +519,7 @@ export function Simulator(p: SimulatorProps) {
             />
           </div>
         )}
-        <div className="mt-2 flex items-center gap-2 text-[11px] text-ink-400">
+        <div className="mt-2 hidden items-center gap-2 text-[11px] text-ink-400 md:flex">
           <Gauge className="size-3.5" aria-hidden />
           <span>Zoom:</span>
           <button

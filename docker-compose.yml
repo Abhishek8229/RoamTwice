@@ -50,7 +50,7 @@ services:
         '-volume.max=8',
       ]
     ports:
-      - '${S3_PORT:-58333}:8333'
+      - '${S3_PORT:-38333}:8333'
     volumes:
       - s3data:/data
       - ./infra/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro

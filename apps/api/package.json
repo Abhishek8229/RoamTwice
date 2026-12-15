@@ -26,6 +26,7 @@
     "@roamtwice/domain": "workspace:*",
     "@roamtwice/fixtures": "workspace:*",
     "@roamtwice/simulation": "workspace:*",
+    "@roamtwice/story": "workspace:*",
     "better-auth": "^1.7.30",
     "bullmq": "^6.7.14",
     "dotenv": "^17.2.3",

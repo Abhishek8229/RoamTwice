@@ -23,7 +23,12 @@ export function meRoutes(app: FastifyInstance, deps: AppDeps) {
   app.patch('/api/v1/me/profile', async (req) => {
     const user = await requireUser(deps, req);
     const body = parse(ProfilePatchSchema, req.body);
-    const data = { ...body, preferences: body.preferences as Prisma.InputJsonValue | undefined };
+    const data = {
+      ...body,
+      preferences: body.preferences as Prisma.InputJsonValue | undefined,
+      // Opting out of personalisation discards pending learned suggestions.
+      ...(body.personalization === false ? { suggestions: [] as Prisma.InputJsonValue } : {}),
+    };
     const profile = await db.travelerProfile.upsert({
       where: { userId: user.id },
       create: { userId: user.id, ...data },
@@ -57,10 +62,17 @@ export function meRoutes(app: FastifyInstance, deps: AppDeps) {
       update: {},
     });
     const suggestions =
-      (profile.suggestions as { id: string; field: string; value: unknown }[]) ?? [];
-    const s = suggestions.find((x) => x.id === id);
+      (profile.suggestions as { id: string; field: string; value: unknown; status?: string }[]) ??
+      [];
+    const s = suggestions.find((x) => x.id === id && x.status !== 'declined');
     if (!s) return { profile };
-    const rest = suggestions.filter((x) => x.id !== id);
+    // Declined suggestions are remembered (so the same trip never re-proposes them) but never applied.
+    const rest =
+      decision === 'accept'
+        ? suggestions.filter((x) => x.id !== id)
+        : suggestions.map((x) =>
+            x.id === id ? { ...x, status: 'declined', decidedAt: new Date().toISOString() } : x,
+          );
     const preferences =
       decision === 'accept'
         ? { ...(profile.preferences as object), [s.field]: s.value }

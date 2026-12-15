@@ -1,5 +1,11 @@
 import type { Db, Prisma } from '@roamtwice/db';
-import { addDays, ENGINE_VERSION, hashOf, type PlanDocument } from '@roamtwice/domain';
+import {
+  addDays,
+  ENGINE_VERSION,
+  hashOf,
+  type PlanDocument,
+  type Traveler,
+} from '@roamtwice/domain';
 import { SAMPLE_TRIPS } from '@roamtwice/fixtures';
 import { errors } from '@roamtwice/contracts';
 import { randomUUID } from 'node:crypto';
@@ -86,6 +92,55 @@ export function documentFromSample(sampleId: string, ownerName: string): PlanDoc
     sample: false,
     travelers: doc.travelers.map((t, i) =>
       i === 0 ? { ...t, name: ownerName.slice(0, 80) || t.name } : t,
+    ),
+  };
+}
+
+/** Profile preferences become explicit traveler constraints (F08). Editing them inside a trip is a trip-only override. */
+export function travelerPrefs(p: unknown): Partial<Traveler> {
+  if (!p || typeof p !== 'object') return {};
+  const prefs = p as {
+    maxWalkMinPerDay?: unknown;
+    maxContinuousSittingMin?: unknown;
+    avoidOvernight?: unknown;
+  };
+  const num = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+  const walk = num(prefs.maxWalkMinPerDay);
+  const sit = num(prefs.maxContinuousSittingMin);
+  const modes = Array.isArray(prefs.avoidOvernight)
+    ? prefs.avoidOvernight.filter((m): m is 'bus' | 'car' | 'train' | 'flight' =>
+        ['bus', 'car', 'train', 'flight'].includes(m as string),
+      )
+    : [];
+  return {
+    ...(walk ? { maxWalkMinPerDay: walk } : {}),
+    ...(sit ? { maxContinuousSittingMin: sit } : {}),
+    ...(modes.length ? { avoidOvernight: modes } : {}),
+  };
+}
+
+/** Load the user's saved profile preferences as traveler constraints. */
+export async function profileConstraints(db: Db, userId: string): Promise<Partial<Traveler>> {
+  const profile = await db.travelerProfile.findUnique({ where: { userId } });
+  return travelerPrefs(profile?.preferences);
+}
+
+/**
+ * Apply profile constraints to the owner's traveler. With `override` (blank and sample trips, where the
+ * owner takes over traveler 0) the profile wins; otherwise values already in the plan are kept.
+ */
+export function withOwnerPrefs(
+  doc: PlanDocument,
+  prefs: Partial<Traveler>,
+  opts: { override?: boolean; ownerIndex?: number } = {},
+): PlanDocument {
+  if (!Object.keys(prefs).length) return doc;
+  const idx = opts.ownerIndex ?? 0;
+  return {
+    ...doc,
+    travelers: doc.travelers.map((t, i) =>
+      i === idx ? (opts.override ? { ...t, ...prefs } : { ...prefs, ...t }) : t,
     ),
   };
 }

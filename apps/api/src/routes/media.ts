@@ -57,6 +57,51 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
     },
   );
 
+  // Same-origin upload path (avoids exposing the object store to the browser). Raw bytes, size-capped.
+  app.addContentTypeParser(
+    [
+      'application/octet-stream',
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'application/pdf',
+      'text/plain',
+    ],
+    { parseAs: 'buffer', bodyLimit: 10 * 1024 * 1024 },
+    (_req, body, done) => done(null, body),
+  );
+  app.put('/api/v1/uploads/:uploadId/content', { bodyLimit: 10 * 1024 * 1024 }, async (req) => {
+    const user = await requireUser(deps, req);
+    const { uploadId } = req.params as { uploadId: string };
+    const up = await db.upload.findUnique({ where: { id: uploadId } });
+    if (!up || up.ownerId !== user.id || up.status !== 'pending') throw errors.notFound();
+    const body = req.body as Buffer;
+    if (!Buffer.isBuffer(body) || body.length === 0 || body.length > ALLOWED[up.mime]!.max)
+      throw errors.badRequest('Upload body missing or too large');
+    await deps.storage.put(up.objectKey, body, up.mime);
+    return { received: body.length };
+  });
+
+  app.get('/api/v1/trips/:tripId/uploads', async (req) => {
+    const user = await requireUser(deps, req);
+    const { tripId } = req.params as { tripId: string };
+    await requireMember(db, tripId, user.id);
+    const rows = await db.upload.findMany({
+      where: { tripId, ownerId: user.id, deletedAt: null, status: 'ready' },
+      orderBy: { createdAt: 'asc' },
+    });
+    return {
+      items: rows.map((u) => ({
+        id: u.id,
+        purpose: u.purpose,
+        mime: u.mime,
+        bytes: u.bytes,
+        extracted: u.extracted,
+        createdAt: u.createdAt.toISOString(),
+      })),
+    };
+  });
+
   app.post('/api/v1/uploads/:uploadId/confirm', async (req) => {
     const user = await requireUser(deps, req);
     const { uploadId } = req.params as { uploadId: string };
