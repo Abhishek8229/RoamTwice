@@ -47,7 +47,7 @@ async function main() {
         optimizer: createOptimizer(env.OPTIMIZER_URL),
       };
     },
-    { kick: () => dispatcher?.kick() },
+    { kick: () => dispatcher?.kick(), trustProxyHops: env.TRUST_PROXY_HOPS },
   );
 
   await storage

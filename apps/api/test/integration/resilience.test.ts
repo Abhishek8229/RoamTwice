@@ -543,6 +543,22 @@ describe('corrupt, disguised, oversized and empty uploads (requirement 4)', () =
     expect(c2.status).toBe(400);
     expect(c2.body.error.message).toMatch(/larger than the 8 MB limit/);
     await expectUnusable(api, u, tripId, i2.body.uploadId, 'image/png');
+
+    // The signed URL itself covers the declared length: a larger body is refused by the store.
+    const i3 = await intent(api, tripId, 'image/png', 1000);
+    const signed = await fetch(i3.body.url as string, {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: png(4000),
+    }).catch(() => null);
+    expect(signed?.ok ?? false).toBe(false);
+    // ...while the declared size goes through.
+    const exact = await fetch(i3.body.url as string, {
+      method: 'PUT',
+      headers: { 'content-type': 'image/png' },
+      body: png(1000),
+    });
+    expect(exact.ok).toBe(true);
   });
 
   it('rejects zero-byte uploads with a clear message on every path', async () => {

@@ -3,6 +3,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -51,6 +52,11 @@ export function createStorage(env: Env) {
       const bytes = await out.Body!.transformToByteArray();
       return Buffer.from(bytes);
     },
+    /** Stored size in bytes, without downloading the object. */
+    async size(key: string): Promise<number> {
+      const out = await client.send(new HeadObjectCommand({ Bucket, Key: key }));
+      return out.ContentLength ?? 0;
+    },
     async remove(key: string): Promise<void> {
       await client.send(new DeleteObjectCommand({ Bucket, Key: key }));
     },
@@ -65,11 +71,17 @@ export function createStorage(env: Env) {
         { expiresIn: seconds },
       );
     },
-    async signedPut(key: string, contentType: string, seconds = 300): Promise<string> {
+    /** The signature covers the declared length, so the store refuses a larger body. */
+    async signedPut(
+      key: string,
+      contentType: string,
+      bytes: number,
+      seconds = 300,
+    ): Promise<string> {
       return getSignedUrl(
         client,
-        new PutObjectCommand({ Bucket, Key: key, ContentType: contentType }),
-        { expiresIn: seconds },
+        new PutObjectCommand({ Bucket, Key: key, ContentType: contentType, ContentLength: bytes }),
+        { expiresIn: seconds, signableHeaders: new Set(['content-type', 'content-length']) },
       );
     },
   };

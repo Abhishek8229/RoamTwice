@@ -141,7 +141,7 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
       const up = await db.upload.create({
         data: { tripId, ownerId: user.id, objectKey, purpose: purpose!, mime: mime!, bytes },
       });
-      const url = await deps.storage.signedPut(objectKey, mime!, 300);
+      const url = await deps.storage.signedPut(objectKey, mime!, bytes, 300);
       return reply.status(201).send({ uploadId: up.id, url, expiresInSec: 300 });
     },
   );
@@ -397,32 +397,108 @@ const RESTRICTED_HOSTS = [
 ];
 
 /** Reduce an HTML page to its title and readable text (no scripts, styles or markup). */
+const SKIP_CONTENT = new Set(['script', 'style', 'noscript', 'svg', 'template']);
+const BREAK_TAGS = new Set(['br', 'p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+function decodeEntities(s: string): string {
+  const code = (n: number) =>
+    Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
+  return s
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d{1,7});/g, (_, n) => code(Number(n)))
+    .replace(/&#x([0-9a-f]{1,6});/gi, (_, n) => code(parseInt(n, 16)));
+}
+
+/** Attributes of one tag's source (`<meta a="b" c='d'>`), parsed in a single linear pass. */
+function attributes(tag: string): Map<string, string> {
+  const out = new Map<string, string>();
+  let i = 1;
+  while (i < tag.length && /[^\s/>]/.test(tag[i]!)) i++; // tag name
+  while (i < tag.length) {
+    while (i < tag.length && /[\s/]/.test(tag[i]!)) i++;
+    const start = i;
+    while (i < tag.length && /[^\s=/>]/.test(tag[i]!)) i++;
+    const name = tag.slice(start, i).toLowerCase();
+    if (!name) break;
+    let value = '';
+    if (tag[i] === '=') {
+      i++;
+      const q = tag[i];
+      if (q === '"' || q === "'") {
+        const end = tag.indexOf(q, i + 1);
+        value = tag.slice(i + 1, end < 0 ? tag.length : end);
+        i = end < 0 ? tag.length : end + 1;
+      } else {
+        const vs = i;
+        while (i < tag.length && /[^\s>]/.test(tag[i]!)) i++;
+        value = tag.slice(vs, i);
+      }
+    }
+    if (!out.has(name)) out.set(name, value);
+  }
+  return out;
+}
+
+/**
+ * Readable text and title of a fetched page. A single forward scan with indexOf, so hostile
+ * markup cannot cause regex backtracking (a 512 KB page used to block the event loop for
+ * seconds). Input is capped at 256 KB before any work.
+ */
 export function pageText(raw: string, contentType: string): { title: string; text: string } {
   if (!/html/i.test(contentType)) return { title: '', text: raw.slice(0, 50_000) };
-  const decode = (s: string) =>
-    s
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;|&apos;/g, "'")
-      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-      .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
-  const meta = (name: string) =>
-    new RegExp(`<meta[^>]+(?:property|name)=["']${name}["'][^>]*content=["']([^"']*)`, 'i').exec(
-      raw,
-    )?.[1];
-  const title = decode(meta('og:title') ?? /<title[^>]*>([^<]*)/i.exec(raw)?.[1] ?? '').trim();
-  const description = decode(meta('og:description') ?? meta('description') ?? '').trim();
-  const body = decode(
-    raw
-      .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, ' ')
-      .replace(/<br\s*\/?>|<\/(p|div|li|h\d|tr)>/gi, '\n')
-      .replace(/<[^>]+>/g, ' '),
-  )
+  const html = raw.slice(0, 256 * 1024);
+  const lower = html.toLowerCase();
+  const metas = new Map<string, string>();
+  let title = '';
+  const parts: string[] = [];
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      parts.push(html.slice(i));
+      break;
+    }
+    parts.push(html.slice(i, lt));
+    if (lower.startsWith('<!--', lt)) {
+      const end = lower.indexOf('-->', lt + 4);
+      i = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    const gt = html.indexOf('>', lt + 1);
+    if (gt < 0) break;
+    const tag = html.slice(lt, gt + 1);
+    const m = /^<\/?\s*([a-z0-9]+)/i.exec(tag);
+    const name = m?.[1]?.toLowerCase() ?? '';
+    const closing = tag[1] === '/';
+    i = gt + 1;
+    if (!closing && SKIP_CONTENT.has(name)) {
+      const end = lower.indexOf(`</${name}`, i);
+      i = end < 0 ? html.length : lower.indexOf('>', end) + 1 || html.length;
+      continue;
+    }
+    if (!closing && name === 'meta') {
+      const a = attributes(tag);
+      const key = (a.get('property') ?? a.get('name') ?? '').toLowerCase();
+      if (key && a.has('content') && !metas.has(key)) metas.set(key, a.get('content')!);
+    } else if (!closing && name === 'title' && !title) {
+      const end = lower.indexOf('</title', i);
+      title = html.slice(i, end < 0 ? Math.min(html.length, i + 400) : end);
+    }
+    parts.push(BREAK_TAGS.has(name) ? '\n' : ' ');
+  }
+  const heading = decodeEntities(metas.get('og:title') ?? title).trim();
+  const description = decodeEntities(
+    metas.get('og:description') ?? metas.get('description') ?? '',
+  ).trim();
+  const body = decodeEntities(parts.join(''))
     .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s*\n+/g, '\n')
+    .replace(/\n[ \t]*/g, '\n')
+    .replace(/\n{2,}/g, '\n')
     .trim();
-  return { title: title.slice(0, 200), text: `${description}\n${body}`.slice(0, 50_000) };
+  return { title: heading.slice(0, 200), text: `${description}\n${body}`.slice(0, 50_000) };
 }

@@ -47,3 +47,27 @@ describe('link imports never reach internal services (SSRF)', () => {
     expect(r.text).not.toContain('alert');
   });
 });
+
+describe('page text extraction stays linear on hostile markup', () => {
+  it('handles 512 KB of unclosed tags quickly', () => {
+    for (const s of [
+      '<script>'.repeat(64 * 1024),
+      ('<meta name=x ' + 'a'.repeat(50)).repeat(8000),
+      `<meta property="og:title" content="${'x'.repeat(400_000)}`,
+      '&#99999999999;'.repeat(30_000),
+    ]) {
+      const t = performance.now();
+      pageText(s.slice(0, 512 * 1024), 'text/html');
+      expect(performance.now() - t).toBeLessThan(500);
+    }
+  });
+
+  it('reads og tags in any attribute order', () => {
+    const r = pageText(
+      '<html><head><meta content="Hampi day" property="og:title"><meta name=description content=\'Ruins &amp; river\'></head><body><p>One</p><script>x<y</script><p>Two</p></body></html>',
+      'text/html',
+    );
+    expect(r.title).toBe('Hampi day');
+    expect(r.text).toBe('Ruins & river\nOne\nTwo');
+  });
+});

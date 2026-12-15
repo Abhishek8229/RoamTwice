@@ -23,9 +23,17 @@ import { communityRoutes } from './routes/community';
 import { mediaRoutes } from './routes/media';
 import { recapRoutes } from './routes/recap';
 
+/**
+ * Trust exactly N proxy hops of X-Forwarded-For (as proxy-addr does for a number), so req.ip is
+ * the address the nearest trusted proxy saw, never the client-written left end of the header.
+ */
+export const trustProxyHops = (hops: number) => (_address: string, hop: number) => hop < hops;
+
 export interface BuildOptions {
   readonly kick: () => void;
   readonly logger?: boolean | object;
+  /** Trusted proxy hops for X-Forwarded-For (env TRUST_PROXY_HOPS); defaults to 1. */
+  readonly trustProxyHops?: number;
 }
 
 export async function buildServer(
@@ -51,7 +59,7 @@ export async function buildServer(
       const h = req.headers['x-correlation-id'];
       return typeof h === 'string' && /^[\w-]{8,64}$/.test(h) ? h : randomUUID();
     },
-    trustProxy: true,
+    trustProxy: trustProxyHops(opts.trustProxyHops ?? 1),
     bodyLimit: 2 * 1024 * 1024,
   });
   const deps = make(app.log);
