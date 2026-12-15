@@ -101,13 +101,23 @@ export function proposeEdits(doc: PlanDocument, instruction: string): EditPropos
   const commands: PlanCommand[] = [];
   const understood: string[] = [];
   const notUnderstood: { text: string; reason: string }[] = [];
-  const parts = instruction
+  const VERB =
+    /^(?:skip|remove|drop|cancel|delete|add|extend|shorten|spend|make|move|start|rename)\b/i;
+  const titles = doc.events.map((e) => norm(e.title)).filter((t) => t.includes(' and '));
+  const parts: string[] = [];
+  for (const raw of instruction
     .slice(0, 1000)
-    .split(
-      /\s*(?:,|;|\.\s|\band then\b|\bthen\b|\band\b(?=\s+(?:skip|remove|drop|cancel|add|extend|shorten|spend|make|move|start|rename)\b))\s*/i,
-    )
+    .split(/\s*(?:,|;|\.\s|\band then\b|\bthen\b|\band\b)\s*/i)
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)) {
+    // "and" splits clauses, except inside a stop name ("Amber Fort and Palace") or when the
+    // next words carry on the same clause without a verb of their own.
+    const prev = parts.at(-1);
+    const joined = prev ? `${prev} and ${raw}` : raw;
+    if (prev && !VERB.test(raw) && titles.some((t) => norm(joined).includes(t)))
+      parts[parts.length - 1] = joined;
+    else parts.push(raw);
+  }
   let working = doc;
   const push = (cmd: PlanCommand, text: string) => {
     commands.push(cmd);

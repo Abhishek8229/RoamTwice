@@ -19,6 +19,21 @@ describe('conversational edits (F01)', () => {
     expect(plan.events.some((e) => e.id === 'rooftop-cafe')).toBe(true);
   });
 
+  it('splits on "and" even before words it does not understand, except inside a stop name', () => {
+    const p = proposeEdits(plan, 'add 45 min to Hawa Mahal and fly to the moon');
+    expect(p.commands.map((c) => c.type)).toEqual(['event.update']);
+    expect(p.notUnderstood.map((x) => x.text)).toEqual(['fly to the moon']);
+    const named = {
+      ...plan,
+      events: plan.events.map((e) =>
+        e.id === 'hawa-mahal' ? { ...e, title: 'Hawa Mahal and Courtyard' } : e,
+      ),
+    };
+    const q = proposeEdits(named, 'add 20 min to Hawa Mahal and Courtyard');
+    expect(q.notUnderstood).toEqual([]);
+    expect(q.understood[0]).toMatch(/Hawa Mahal and Courtyard/);
+  });
+
   it('refuses unsafe or ambiguous edits and says why', () => {
     // Two lunches make 'lunch' ambiguous.
     const twoLunches = {
