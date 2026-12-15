@@ -428,15 +428,32 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
             baseRevision: head.number,
             authorId: user.id,
             message: `${user.name} joined`,
+            // The new traveler gets their own private starting point, never someone else's home.
             commands: [
+              {
+                type: 'place.add',
+                place: {
+                  id: `origin-${result.travelerId}`,
+                  name: 'Starting point (private)',
+                  kind: 'home',
+                  lngLat: (doc.places.find((p) => !p.private) ?? doc.places[0])?.lngLat ?? [
+                    77.21, 28.61,
+                  ],
+                  zone: doc.zone,
+                  private: true,
+                  provenance: {
+                    label: 'unknown',
+                    source: 'Set your own origin in your private details',
+                  },
+                },
+              },
               {
                 type: 'traveler.add',
                 traveler: {
                   ...(await profileConstraints(db, user.id)),
                   id: result.travelerId,
                   name: body.name ?? user.name,
-                  originPlaceId:
-                    doc.travelers[0]?.originPlaceId ?? doc.places[0]?.id ?? 'origin-home',
+                  originPlaceId: `origin-${result.travelerId}`,
                   color: colors[doc.travelers.length % colors.length]!,
                 },
               },

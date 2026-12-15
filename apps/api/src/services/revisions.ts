@@ -73,6 +73,42 @@ export function authorizeCommands(m: Membership, commands: readonly PlanCommand[
   }
 }
 
+/**
+ * A traveler's private place (their home or starting point) can only be changed or removed by
+ * that traveler, whatever their role, and nobody can make someone else's place public.
+ * (There is no place.remove command; removing a traveler is an organiser action.)
+ */
+export function guardPrivatePlaces(
+  doc: PlanDocument,
+  commands: readonly PlanCommand[],
+  actorTravelerId: string,
+): void {
+  const own = new Set(
+    doc.travelers.filter((t) => t.id === actorTravelerId).map((t) => t.originPlaceId),
+  );
+  const isPrivate = new Set(doc.places.filter((p) => p.private).map((p) => p.id));
+  for (const c of commands) {
+    // Pointing your traveler at someone else's private place would reveal it to you.
+    const target =
+      c.type === 'traveler.update'
+        ? { self: c.travelerId, origin: c.patch.originPlaceId }
+        : c.type === 'traveler.add'
+          ? { self: c.traveler.id, origin: c.traveler.originPlaceId }
+          : null;
+    if (target?.origin && isPrivate.has(target.origin)) {
+      const { self, origin } = target;
+      if (doc.travelers.some((t) => t.id !== self && t.originPlaceId === origin))
+        throw errors.forbidden('That starting point belongs to another traveler');
+    }
+    if (c.type !== 'place.update') continue;
+    if (own.has(c.placeId)) continue;
+    if (isPrivate.has(c.placeId))
+      throw errors.forbidden('Only the traveler it belongs to can change a private place');
+    if (c.patch.private === false)
+      throw errors.forbidden('Only the traveler it belongs to can change a private place');
+  }
+}
+
 export async function lockBranch(tx: Tx, tripId: string, branchId: string) {
   const rows = await tx.$queryRaw<
     { id: string; headRevisionId: string | null; archivedAt: Date | null }[]

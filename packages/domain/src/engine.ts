@@ -1389,10 +1389,13 @@ export function sortIssues(issues: readonly Issue[]): Issue[] {
 
 /** Remove private detail from issues for a viewer who is not the affected traveler. */
 export function redactIssues(issues: readonly Issue[], viewerTravelerId: string | null): Issue[] {
+  // Redacted ids are positional: a hash of the original id would identify the traveler,
+  // because traveler ids are visible in the plan.
+  let n = 0;
   return issues.map((i) => {
     if (!i.private || (viewerTravelerId && i.travelerId === viewerTravelerId)) return i;
     return {
-      id: `${i.ruleId}:redacted:${hashOf(i.id).slice(0, 6)}`,
+      id: `${i.ruleId}:redacted:${++n}`,
       ruleId: i.ruleId,
       severity: i.severity,
       eventIds: i.eventIds,

@@ -512,6 +512,85 @@ describe('revisions, stale writes and idempotency (stage 8)', () => {
 });
 
 describe('collaboration, roles and privacy (F04)', () => {
+  it('blocks budget probing, private-place takeover and reversible hashes', async () => {
+    const owner = await user(h, 'Prober Owner');
+    const editor = await user(h, 'Prober');
+    const o = as(h, owner);
+    const e = as(h, editor);
+    const t = (await o.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const T = `/api/v1/trips/${t.tripId}`;
+    const inv = await o.post(`${T}/invites`, { role: 'editor' });
+    const joined = (await e.post('/api/v1/invites/accept', { token: inv.body.token })).body;
+    // A tiny private ceiling so the owner's budget issue exists in every evaluation.
+    await o.put(`${T}/me/private`, { budgetMinor: 100 });
+    const b = `${T}/branches/${t.branchId}`;
+    const head = (await e.get(b)).body;
+    const ownerTraveler = (await o.get(b)).body.me.travelerId as string;
+
+    // The invitee got their own private starting point, not someone else's home.
+    const mine = head.document.travelers.find((x: { id: string }) => x.id === joined.travelerId);
+    expect(mine.originPlaceId).toBe(`origin-${joined.travelerId}`);
+    expect(
+      head.document.places.find((p: { id: string }) => p.id === mine.originPlaceId).private,
+    ).toBe(true);
+
+    // No reversible input hash, and redacted issues carry positional ids only.
+    expect(head.evaluation.inputHash).toBeUndefined();
+    const red = head.evaluation.issues.filter((i: { private?: boolean }) => i.private);
+    expect(red.length).toBeGreaterThan(0);
+    for (const i of red) expect(i.id).toMatch(/:redacted:\d+$/);
+
+    // Cutting another traveler's budget in a what-if is refused; your own or the group's is fine.
+    const probe = (participantId?: string) =>
+      e.post(`${b}/scenarios/preview`, {
+        baseRevision: head.revision.number,
+        scenario: [
+          {
+            type: 'budget.reduce',
+            amountMinor: 12_345,
+            ...(participantId ? { participantId } : {}),
+          },
+        ],
+        locks: [],
+      });
+    expect((await probe(ownerTraveler)).status).toBe(403);
+    expect((await probe(joined.travelerId)).status).toBe(200);
+    expect((await probe()).status).toBe(200);
+
+    // Someone else's private place cannot be edited, made public or adopted as your origin.
+    const commit = (commands: unknown[]) =>
+      e.post(`${b}/revisions`, { baseRevision: head.revision.number, commands });
+    expect(
+      (
+        await commit([
+          { type: 'place.update', placeId: 'origin-jaipur', patch: { private: false } },
+        ])
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await commit([
+          {
+            type: 'traveler.update',
+            travelerId: joined.travelerId,
+            patch: { originPlaceId: 'origin-jaipur' },
+          },
+        ])
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await commit([
+          {
+            type: 'place.update',
+            placeId: mine.originPlaceId,
+            patch: { name: 'Near Sindhi Camp' },
+          },
+        ])
+      ).status,
+    ).toBe(201);
+  });
+
   it('invites, enforces roles, keeps private budgets private and revokes access', async () => {
     const owner = await user(h, 'Owner');
     const editor = await user(h, 'Ed');

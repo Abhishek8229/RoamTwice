@@ -17,7 +17,8 @@ export function resultView(r: EngineResult, viewerTravelerId: string | null, pri
   const own = viewerTravelerId ? priv?.budgets[viewerTravelerId] : undefined;
   return {
     engineVersion: r.engineVersion,
-    inputHash: r.inputHash,
+    // inputHash is not sent: it covers private budgets, and an unkeyed hash of a small number
+    // can be reversed by trying every value.
     feasible: r.feasible,
     complete: r.complete,
     participants: r.participants,

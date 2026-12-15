@@ -29,7 +29,13 @@ import { evaluateFor, repairView } from '../services/evaluation';
 import { withIdempotency } from '../services/idempotency';
 import { emit } from '../services/outbox';
 import { loadPrivateInputs, sanitizeDocFor } from '../services/privacy';
-import { authorizeCommands, commitRevision, headOf, summarize } from '../services/revisions';
+import {
+  authorizeCommands,
+  commitRevision,
+  guardPrivatePlaces,
+  headOf,
+  summarize,
+} from '../services/revisions';
 
 interface PreviewRecord {
   tripId: string;
@@ -77,6 +83,7 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
     const body = parse(CommitSchema, req.body);
     const commands = body.commands as unknown as PlanCommand[];
     authorizeCommands(m, commands);
+    guardPrivatePlaces((await headOf(db, tripId, branchId)).doc, commands, m.travelerId);
     try {
       const out = await withIdempotency(
         db,
@@ -395,7 +402,7 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
         throw errors.stale({ headRevision: head.number, headRevisionId: head.id, branchId });
       const priv = await loadPrivateInputs(db, deps.cipher, tripId);
       const repairReq = {
-        scenario: body.scenario as Perturbation[],
+        scenario: limitBudgetProbes(body.scenario as Perturbation[], m.travelerId),
         locks: body.locks,
         deadlineMs: 2000,
       };
@@ -423,7 +430,7 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
         branchId,
         revision: head.number,
         docHash: head.docHash,
-        scenario: body.scenario as Perturbation[],
+        scenario: repairReq.scenario,
         locks: body.locks,
         best: outcome.best ? [...outcome.best.leverIds] : null,
         alternative: outcome.alternative ? [...outcome.alternative.leverIds] : null,
@@ -478,5 +485,25 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
     );
     kick();
     return reply.status(out.status).send(out.body);
+  });
+}
+
+/** Budget what-ifs move in ₹250 steps, the step the what-if slider uses. */
+const BUDGET_STEP_MINOR = 25_000;
+
+/**
+ * Repeated previews must not reveal another traveler's private ceiling (F04). Cutting one
+ * traveler's budget is only allowed for your own; group-wide cuts are rounded to ₹250 steps so
+ * a binary search cannot pin a ceiling to the rupee.
+ */
+export function limitBudgetProbes(scenario: Perturbation[], travelerId: string): Perturbation[] {
+  return scenario.map((p) => {
+    if (p.type !== 'budget.reduce') return p;
+    if (p.participantId && p.participantId !== travelerId)
+      throw errors.forbidden('You can only test a smaller budget for yourself or the whole group');
+    return {
+      ...p,
+      amountMinor: Math.floor(p.amountMinor / BUDGET_STEP_MINOR) * BUDGET_STEP_MINOR,
+    };
   });
 }
