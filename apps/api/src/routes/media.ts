@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { errors } from '@roamtwice/contracts';
 import { randomUUID } from 'node:crypto';
-import { requireUser, type AppDeps } from '../context';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { extractPdfText } from '../lib/pdf-text';
 import { safeFetch, UnsafeUrlError } from '../lib/safe-fetch';
@@ -118,7 +118,7 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
 
   app.post(
     '/api/v1/trips/:tripId/uploads/intent',
-    { config: { rateLimit: { max: 30, timeWindow: '10 minutes' } } },
+    { config: { rateLimit: accountLimit(deps, 30, '10 minutes') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };
@@ -215,7 +215,7 @@ export function mediaRoutes(app: FastifyInstance, deps: AppDeps) {
    */
   app.post(
     '/api/v1/trips/:tripId/imports/url',
-    { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
+    { config: { rateLimit: accountLimit(deps, 20, '10 minutes') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };

@@ -1,3 +1,4 @@
+import { accountLimit } from '../context';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { DiscoverSchema } from '@roamtwice/contracts';
@@ -47,7 +48,7 @@ const DiscoverModesSchema = DiscoverSchema.extend({
 
 const weekdayName = (d: string) => d.charAt(0).toUpperCase() + d.slice(1);
 
-export function discoverRoutes(app: FastifyInstance, _deps: AppDeps) {
+export function discoverRoutes(app: FastifyInstance, deps: AppDeps) {
   app.get('/api/v1/discover/coverage', async () => ({
     coverage: COVERAGE,
     examplePrompt: GROUP_PROMPT,
@@ -55,7 +56,7 @@ export function discoverRoutes(app: FastifyInstance, _deps: AppDeps) {
 
   app.post(
     '/api/v1/discover',
-    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 60, '1 minute') } },
     async (req) => {
       const body = parse(DiscoverModesSchema, req.body ?? {});
       const prompt = body.prompt ?? GROUP_PROMPT;

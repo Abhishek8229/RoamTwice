@@ -6,7 +6,7 @@ import {
   type LearnablePrefs,
   type PlanDocument,
 } from '@roamtwice/domain';
-import { requireUser, type AppDeps } from '../context';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { syncCommands } from '../lib/metrics';
@@ -110,7 +110,7 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
    */
   app.post(
     `${T}/sync`,
-    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 60, '1 minute') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };
@@ -397,7 +397,7 @@ export function travelRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
 
   app.post(
     `${T}/location`,
-    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 120, '1 minute') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };

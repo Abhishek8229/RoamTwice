@@ -11,7 +11,7 @@ import {
   withoutLegacyRoute,
   type Story,
 } from '@roamtwice/story';
-import { requireUser, type AppDeps } from '../context';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { loadPrivateInputs, privateInputsFor } from '../services/privacy';
@@ -183,7 +183,7 @@ export function recapRoutes(app: FastifyInstance, deps: AppDeps) {
 
   app.post(
     `${T}/render`,
-    { config: { rateLimit: { max: 6, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 6, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };

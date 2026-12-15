@@ -21,7 +21,7 @@ import {
   type PlanDocument,
 } from '@roamtwice/domain';
 import { randomUUID } from 'node:crypto';
-import { idempotencyKey, requireUser, type AppDeps } from '../context';
+import { idempotencyKey, requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { repairOutcomes, revisionsCommitted, staleWrites } from '../lib/metrics';
@@ -384,7 +384,7 @@ export function planRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   // ───────── What-if scenarios (F03): preview is read-only; apply is a separate authorised write.
   app.post(
     `${P}/scenarios/preview`,
-    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 120, '1 minute') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const { tripId, branchId } = req.params as { tripId: string; branchId: string };

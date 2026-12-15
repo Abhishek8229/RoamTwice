@@ -3,7 +3,7 @@ import { errors, ForkSchema, PublishSchema, ReportSchema } from '@roamtwice/cont
 import type { Prisma } from '@roamtwice/db';
 import { evaluate, type PlanDocument } from '@roamtwice/domain';
 import { randomToken } from '../lib/crypto';
-import { currentUser, requireUser, type AppDeps } from '../context';
+import { currentUser, requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { sanitizeForPublic } from '../services/privacy';
@@ -73,7 +73,7 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.post(
     '/api/v1/trips/:tripId/publications',
-    { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 10, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };
@@ -231,7 +231,7 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.post(
     '/api/v1/public/plans/:slug/fork',
-    { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 10, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { slug } = req.params as { slug: string };
@@ -320,7 +320,7 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
 
   app.post(
     '/api/v1/public/plans/:slug/report',
-    { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 10, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { slug } = req.params as { slug: string };

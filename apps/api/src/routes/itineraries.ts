@@ -20,7 +20,7 @@ import {
   ORIGIN_CENTRES,
   catalogFor,
 } from '@roamtwice/fixtures';
-import { currentUser, type AppDeps } from '../context';
+import { currentUser, type AppDeps, accountLimit } from '../context';
 import { profileConstraints } from '../services/trips';
 import { parse } from '../lib/http';
 
@@ -65,7 +65,7 @@ export function itineraryRoutes(app: FastifyInstance, deps: AppDeps) {
 
   app.post(
     '/api/v1/itineraries/generate',
-    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 30, '1 minute') } },
     async (req) => {
       const body = parse(GenerateSchema, req.body ?? {});
       const catalog = catalogFor(body.destinationId);

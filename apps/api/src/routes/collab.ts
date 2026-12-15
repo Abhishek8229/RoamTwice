@@ -7,7 +7,7 @@ import {
   VoteSchema,
 } from '@roamtwice/contracts';
 import { evaluate } from '@roamtwice/domain';
-import { requireUser, type AppDeps } from '../context';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { atLeast, requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { emit } from '../services/outbox';
@@ -48,7 +48,7 @@ export function collabRoutes(app: FastifyInstance, deps: AppDeps, kick: () => vo
 
   app.post(
     `${T}/comments`,
-    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 60, '1 minute') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };

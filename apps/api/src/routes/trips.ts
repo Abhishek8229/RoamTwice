@@ -13,7 +13,7 @@ import {
 import type { Prisma } from '@roamtwice/db';
 import type { PlanDocument } from '@roamtwice/domain';
 import { randomUUID } from 'node:crypto';
-import { idempotencyKey, requireUser, type AppDeps } from '../context';
+import { idempotencyKey, requireUser, type AppDeps, accountLimit } from '../context';
 import { atLeast, requireMember } from '../lib/access';
 import { randomToken, sha256 } from '../lib/crypto';
 import { parse } from '../lib/http';
@@ -234,7 +234,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   // ───────── Guest drafts: preserve a sandbox through sign-in, claimable once.
   app.post(
     '/api/v1/guest-drafts',
-    { config: { rateLimit: { max: 20, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 20, '1 hour') } },
     async (req, reply) => {
       const body = parse(GuestDraftSchema, req.body);
       const doc = validateDocument(body.document);
@@ -303,7 +303,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   // ───────── Invitations (revocable, expiring, bounded use; only token hashes stored)
   app.post(
     '/api/v1/trips/:tripId/invites',
-    { config: { rateLimit: { max: 30, timeWindow: '1 hour' } } },
+    { config: { rateLimit: accountLimit(deps, 30, '1 hour') } },
     async (req, reply) => {
       const user = await requireUser(deps, req);
       const { tripId } = req.params as { tripId: string };
@@ -368,7 +368,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
 
   app.post(
     '/api/v1/invites/accept',
-    { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
+    { config: { rateLimit: accountLimit(deps, 20, '10 minutes') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const body = parse(InviteAcceptSchema, req.body);

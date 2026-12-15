@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { errors } from '@roamtwice/contracts';
 import { evaluate, proposeEdits, redactIssues, type EngineResult } from '@roamtwice/domain';
-import { requireUser, type AppDeps } from '../context';
+import { requireUser, type AppDeps, accountLimit } from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { loadPrivateInputs, privateInputsFor } from '../services/privacy';
@@ -31,7 +31,7 @@ export function editRoutes(app: FastifyInstance, deps: AppDeps) {
   const { db } = deps;
   app.post(
     '/api/v1/trips/:tripId/branches/:branchId/edits/preview',
-    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    { config: { rateLimit: accountLimit(deps, 60, '1 minute') } },
     async (req) => {
       const user = await requireUser(deps, req);
       const { tripId, branchId } = req.params as { tripId: string; branchId: string };

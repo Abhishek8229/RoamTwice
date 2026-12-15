@@ -76,3 +76,19 @@ export function idempotencyKey(req: FastifyRequest): string | undefined {
 }
 
 export type Reply = FastifyReply;
+
+/**
+ * Route rate limit keyed on the signed-in account, falling back to the client address. Proxy
+ * headers or rotating addresses cannot multiply an account's allowance, and a forged cookie
+ * resolves to no user, so it falls back to the (proxy-verified) address.
+ */
+export function accountLimit(deps: AppDeps, max: number, timeWindow: string) {
+  return {
+    max,
+    timeWindow,
+    keyGenerator: async (req: FastifyRequest) => {
+      const u = await currentUser(deps, req).catch(() => null);
+      return u ? `u:${u.id}` : `ip:${req.ip}`;
+    },
+  };
+}
