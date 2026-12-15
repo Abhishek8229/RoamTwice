@@ -96,7 +96,6 @@ export interface SimulatorProps {
 }
 
 export function Simulator(p: SimulatorProps) {
-  const clockStore = useMemo(() => createClock(), []);
   const mapRef = useRef<TripMapHandle>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [follow, setFollow] = useState<string | null>(null);
@@ -112,12 +111,22 @@ export function Simulator(p: SimulatorProps) {
   const prefs = usePrefs();
   const reduced = useReducedMotion();
   const desktop = useDesktop();
-  const playing = clockStore((s) => s.playing);
 
   // Preview shows the candidate; otherwise the current sandbox state.
   const previewResult = previewing ? p.repair?.[previewing]?.result : null;
   const shown = previewResult ?? p.current;
   const index = useMemo(() => buildPlayback(p.plan, shown), [p.plan, shown]);
+  // Opens on the last day (the one with the deadline). Seeded here rather than in an effect so the
+  // server-rendered HUD and timeline already show that moment.
+  const [clockStore] = useState(() =>
+    createClock({
+      start: index.start,
+      end: index.end,
+      t: p.current.dayStarts[p.plan.days[p.plan.days.length - 1]!.id] ?? index.start,
+      speed: SPEEDS.find((x) => x.id === speedId)!.value(index.end - index.start),
+    }),
+  );
+  const playing = clockStore((s) => s.playing);
   const riskEventIds = useMemo(
     () => [
       ...new Set(shown.issues.filter((i) => i.severity === 'hard').flatMap((i) => i.eventIds)),
@@ -126,15 +135,7 @@ export function Simulator(p: SimulatorProps) {
   );
 
   useEffect(() => {
-    const s = clockStore.getState();
-    const first = s.start === 0;
-    clockStore
-      .getState()
-      .setRange(
-        index.start,
-        index.end,
-        first ? (p.current.dayStarts[p.plan.days[p.plan.days.length - 1]!.id] ?? index.start) : s.t,
-      );
+    clockStore.getState().setRange(index.start, index.end, clockStore.getState().t);
     const sp = SPEEDS.find((x) => x.id === speedId)!;
     clockStore.getState().setSpeed(sp.value(index.end - index.start));
     // eslint-disable-next-line react-hooks/exhaustive-deps

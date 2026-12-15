@@ -160,24 +160,24 @@ export function Landing() {
         id="main"
         className="pointer-events-none relative z-10 mx-auto grid max-w-7xl gap-8 px-4 pb-10 pt-6 md:grid-cols-[minmax(0,34rem)_1fr] md:pt-14"
       >
-        <section className="pointer-events-auto rise">
-          <Badge tone="neutral" className="mb-4">
+        <section className="pointer-events-auto">
+          <Badge tone="neutral" className="rise mb-4">
             <Sparkles className="size-3" aria-hidden /> Try it without an account
           </Badge>
-          <h1 className="font-display text-5xl font-bold leading-[0.95] tracking-tight text-white sm:text-6xl md:text-7xl">
+          <h1 className="rise-slide font-display text-5xl font-bold leading-[0.95] tracking-tight text-white sm:text-6xl md:text-7xl">
             Live your trip{' '}
             <span className="bg-gradient-to-r from-saffron to-ember bg-clip-text text-transparent">
               before you take it.
             </span>
           </h1>
-          <p className="mt-5 max-w-lg text-lg text-ink-200">
+          <p className="rise-slide mt-5 max-w-lg text-lg text-ink-200">
             Watch everyone&apos;s journey play out on the map. Change one thing — a late train, a
             friend who drops out, rain — and see exactly what breaks, what it costs and the smallest
             fix.
           </p>
 
           <form
-            className="mt-7 rounded-card border border-white/10 bg-ink-900/85 p-3 shadow-float backdrop-blur"
+            className="rise mt-7 rounded-card border border-white/10 bg-ink-900/85 p-3 shadow-float backdrop-blur"
             onSubmit={(e) => {
               e.preventDefault();
               router.push(`/plan/new?prompt=${encodeURIComponent(prompt.trim() || GROUP_PROMPT)}`);
@@ -235,7 +235,7 @@ export function Landing() {
           </form>
 
           <ol
-            className="mt-6 flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-300"
+            className="rise mt-6 flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-300"
             aria-label="How it works"
           >
             {[
