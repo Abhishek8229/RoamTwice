@@ -69,3 +69,40 @@ describe('multi-origin meeting optimisation (F05, scenario B)', () => {
     ]);
   });
 });
+
+describe('intake answers change the comparison (F01 → F05)', () => {
+  it('a stay-only budget is compared without travel, a tight budget door to door is not', () => {
+    const tight = Object.fromEntries(GROUP_TRAVELERS.map((t) => [t.id, 300_000])); // ₹3,000 each
+    const run = (budgetCovers: 'door_to_door' | 'local_only') =>
+      rankDestinations(
+        {
+          travelers: GROUP_TRAVELERS,
+          interests: GROUP_INTERESTS,
+          objective: 'most_shared_time',
+          zone: GROUP_ZONE,
+          budgets: tight,
+          budgetCovers,
+        },
+        GROUP_CANDIDATES,
+      ).filter((r) => r.feasible);
+    const door = run('door_to_door');
+    const local = run('local_only');
+    const c = GROUP_CANDIDATES.find((x) => x.id === door[0]!.candidateId)!;
+    expect(door[0]!.fitsAllBudgets).toBe(false);
+    // Same ranking facts; only the affordability verdict changes with what the budget covers.
+    expect(local.map((r) => r.candidateId)).toEqual(door.map((r) => r.candidateId));
+    expect(local[0]!.fitsAllBudgets).toBe((c.localCostPerPersonMinor ?? Infinity) <= 300_000);
+  });
+
+  it('an earlier common return time removes options instead of silently stretching the plan', () => {
+    const early = GROUP_TRAVELERS.map((t) => ({
+      ...t,
+      returnDeadline: t.returnDeadline - 12 * 3600_000,
+    }));
+    const feasibleNow = rank().filter((r) => r.feasible).length;
+    const feasibleEarly = rank(early).filter((r) => r.feasible).length;
+    expect(feasibleEarly).toBeLessThanOrEqual(feasibleNow);
+    for (const r of rank(early).filter((x) => !x.feasible))
+      expect(r.blockers.length).toBeGreaterThan(0);
+  });
+});

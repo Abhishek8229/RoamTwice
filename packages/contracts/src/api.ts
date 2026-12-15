@@ -284,6 +284,15 @@ export const DiscoverSchema = z.object({
     .array()
     .max(10)
     .default([]),
+  /** From the intake questions: everyone's latest local arrival time on their deadline day. */
+  returnBy: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+    .optional(),
+  /** From the intake questions: treat 'avoid overnight' preferences as hard rules. */
+  avoidHard: z.boolean().optional(),
+  /** From the intake questions: whether the per-person budget includes getting there and back. */
+  budgetCovers: z.enum(['door_to_door', 'local_only']).optional(),
 });
 
 export const PublishSchema = z.object({

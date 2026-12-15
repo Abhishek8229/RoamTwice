@@ -60,6 +60,46 @@ function Intake() {
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState('');
   const days = interp.durationDays?.value ?? 2;
+  const thisYear = new Date().getFullYear();
+  const yearOptions = [String(thisYear), String(thisYear + 1)];
+  const monthIndex = interp.month
+    ? [
+        'january',
+        'february',
+        'march',
+        'april',
+        'may',
+        'june',
+        'july',
+        'august',
+        'september',
+        'october',
+        'november',
+        'december',
+      ].indexOf(interp.month.value)
+    : -1;
+  // The chosen year and month bound the date picker; we still never pick the day.
+  const monthRange =
+    answers.year && monthIndex >= 0
+      ? {
+          min: `${answers.year}-${String(monthIndex + 1).padStart(2, '0')}-01`,
+          max: new Date(Date.UTC(Number(answers.year), monthIndex + 1, 0))
+            .toISOString()
+            .slice(0, 10),
+        }
+      : undefined;
+  const discoverHref = `/discover?${new URLSearchParams({
+    prompt,
+    ...(answers.deadline ? { returnBy: answers.deadline } : {}),
+    ...(answers.avoid_hard ? { avoidHard: answers.avoid_hard === 'Hard rule' ? '1' : '0' } : {}),
+    ...(answers.budget_scope
+      ? {
+          budgetCovers: answers.budget_scope.startsWith('Everything')
+            ? 'door_to_door'
+            : 'local_only',
+        }
+      : {}),
+  }).toString()}`;
   const create = useMutation({
     mutationFn: () =>
       api<{ tripId: string }>('/api/v1/trips', {
@@ -118,7 +158,7 @@ function Intake() {
       ? [
           {
             label: 'When',
-            value: interp.month.value,
+            value: interp.month.value.charAt(0).toUpperCase() + interp.month.value.slice(1),
             span: interp.month.span,
             kind: interp.month.kind,
             origin: interp.month.origin,
@@ -203,7 +243,7 @@ function Intake() {
               )}
             </div>
             {session?.user && status.data && !status.data.model.available && (
-              <p className="mt-1 text-xs text-ink-500">
+              <p className="mt-1 text-xs text-ink-400">
                 AI refinement is off on this server (no provider configured). Planning works fully
                 without it.
               </p>
@@ -249,7 +289,43 @@ function Intake() {
                   <li key={q.id} className="rounded-2xl bg-white/5 p-3">
                     <p className="font-semibold">{q.question}</p>
                     <p className="text-xs text-ink-400">{q.why}</p>
-                    {q.options ? (
+                    {q.id === 'dates' ? (
+                      <label className="mt-2 block text-xs text-ink-300">
+                        First day
+                        <input
+                          type="date"
+                          className={`${inputClass} mt-1 h-10 text-sm`}
+                          value={startDate}
+                          min={monthRange?.min}
+                          max={monthRange?.max}
+                          onChange={(e) => setStartDate(e.target.value)}
+                        />
+                      </label>
+                    ) : q.id === 'deadline' ? (
+                      <label className="mt-2 block text-xs text-ink-300">
+                        Latest arrival home
+                        <input
+                          type="time"
+                          className={`${inputClass} mt-1 h-10 text-sm`}
+                          value={answers.deadline ?? ''}
+                          onChange={(e) => setAnswers({ ...answers, deadline: e.target.value })}
+                        />
+                      </label>
+                    ) : q.id === 'year' ? (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {yearOptions.map((o) => (
+                          <button
+                            key={o}
+                            type="button"
+                            onClick={() => setAnswers({ ...answers, year: o })}
+                            aria-pressed={answers.year === o}
+                            className={`rounded-pill px-3 py-1 text-xs font-semibold ${answers.year === o ? 'bg-white text-ink-950' : 'bg-white/10'}`}
+                          >
+                            {o}
+                          </button>
+                        ))}
+                      </div>
+                    ) : q.options ? (
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {q.options.map((o) => (
                           <button
@@ -281,7 +357,7 @@ function Intake() {
             <div className="mt-3 space-y-3">
               {interp.origins.length > 1 || (interp.partySize?.value ?? 1) > 1 ? (
                 <Link
-                  href={`/discover?prompt=${encodeURIComponent(prompt)}`}
+                  href={discoverHref}
                   className="tactile flex items-center justify-between rounded-2xl bg-ember p-3 font-semibold text-ink-950"
                 >
                   Compare destinations for the group <ArrowRight className="size-4" />
@@ -312,6 +388,8 @@ function Intake() {
                     type="date"
                     className={`${inputClass} mt-1 h-10 text-sm`}
                     required
+                    min={monthRange?.min}
+                    max={monthRange?.max}
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
                   />
