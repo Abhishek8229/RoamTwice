@@ -63,7 +63,7 @@ resource "aws_eip" "nat" {
   tags   = { Name = "${local.name}-nat-${count.index}" }
 }
 
-# Egress for image pulls, SES/SMTP, Secrets Manager and optional providers (weather, AI).
+# Egress for image pulls, Google OAuth, Secrets Manager and optional providers (weather, AI).
 resource "aws_nat_gateway" "main" {
   count         = local.nat_count
   allocation_id = aws_eip.nat[count.index].id

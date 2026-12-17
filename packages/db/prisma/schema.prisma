@@ -17,6 +17,7 @@ model User {
   name          String
   email         String    @unique
   emailVerified Boolean   @default(false)
+  isAnonymous   Boolean   @default(false)
   image         String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -60,6 +61,7 @@ model Account {
   accessTokenExpiresAt  DateTime?
   refreshTokenExpiresAt DateTime?
   scope                 String?
+  // Retained for adapter schema compatibility. No password authentication or hashes.
   password              String?
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt

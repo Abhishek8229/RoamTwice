@@ -65,8 +65,8 @@ jobs:
       - name: Unit tests (domain, simulation, fixtures, contracts)
         run: pnpm test
 
-      - name: Start services (Postgres+PostGIS+pgvector, Redis, S3, Mailpit)
-        run: docker compose up -d --wait --build postgres redis s3 mailpit
+      - name: Start services (Postgres+PostGIS+pgvector, Redis, S3)
+        run: docker compose up -d --wait --build postgres redis s3
 
       - name: Migrations on a clean database
         run: pnpm db:migrate
@@ -143,6 +143,6 @@ jobs:
           echo "BETTER_AUTH_SECRET=$(openssl rand -base64 48 | tr -d '\n')" >> .env
           echo "APP_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')" >> .env
       - name: Start services
-        run: docker compose up -d --wait --build postgres redis s3 mailpit
+        run: docker compose up -d --wait --build postgres redis s3
       - name: Smoke test images (migrate, health, rewrite, non-root, graceful stop)
         run: bash scripts/smoke-images.sh ci

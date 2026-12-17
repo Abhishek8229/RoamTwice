@@ -43,6 +43,15 @@ export async function buildServer(
   const app = Fastify({
     logger: opts.logger ?? {
       level: process.env.LOG_LEVEL ?? 'info',
+      // OAuth callbacks and invite routes carry one-time credentials in their URLs.
+      serializers: {
+        req: (req: { method: string; url: string }) => ({
+          method: req.method,
+          url: req.url
+            ?.replace(/^(\/api\/auth\/[^?]+)\?.*$/, '$1?[redacted]')
+            .replace(/^(\/api\/v1\/invites\/)(?!accept(?:[/?]|$))[^/?]+(?:\?.*)?$/, '$1[redacted]'),
+        }),
+      },
       redact: {
         paths: [
           'req.headers.cookie',
@@ -126,6 +135,18 @@ export async function buildServer(
       .send({ error: { code: 'not_found', message: 'Not found', correlationId: String(req.id) } }),
   );
 
+  // Public auth surface: Google OAuth and ordinary session lifecycle only.
+  // Anonymous session creation is a server-side step in valid invite acceptance.
+  const publicAuth = new Set([
+    'POST /api/auth/sign-in/social',
+    'GET /api/auth/callback/google',
+    'POST /api/auth/callback/google',
+    'GET /api/auth/get-session',
+    'POST /api/auth/get-session',
+    'POST /api/auth/sign-out',
+    'POST /api/auth/revoke-other-sessions',
+    'GET /api/auth/error',
+  ]);
   // Better Auth catch-all (same-origin via the web proxy).
   app.route({
     method: ['GET', 'POST'],
@@ -140,6 +161,18 @@ export async function buildServer(
     },
     async handler(req, reply) {
       const url = new URL(req.url, deps.env.NEXT_PUBLIC_APP_URL);
+      if (!publicAuth.has(req.method + ' ' + url.pathname))
+        throw new HttpError(404, 'not_found', 'This sign-in method is not available');
+      if (url.pathname === '/api/auth/sign-in/social') {
+        if ((req.body as { provider?: unknown } | null)?.provider !== 'google')
+          throw new HttpError(400, 'bad_request', 'Continue with Google to sign in');
+        if (!deps.env.GOOGLE_CLIENT_ID || !deps.env.GOOGLE_CLIENT_SECRET)
+          throw new HttpError(
+            503,
+            'not_configured',
+            'Google sign-in is not configured on this server',
+          );
+      }
       const headers = fromNodeHeaders(req.headers);
       headers.set('x-forwarded-for', req.ip);
       const request = new Request(url.toString(), {

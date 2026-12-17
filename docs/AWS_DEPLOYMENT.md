@@ -9,7 +9,7 @@ operation. Every AWS-side check below that needs a real account is marked _pendi
 | Production images build (web, api, worker, migrate, optimizer)              | CI job `images`; `docker buildx build --target …`  | verified        |
 | Images start, migrate, pass health checks, run as non-root, stop on SIGTERM | `scripts/smoke-images.sh` (CI job `images`)        | verified        |
 | `terraform plan` against a real account                                     | needs credentials                                  | pending (owner) |
-| SES domain verification, ACM certificates, DNS                              | needs the owner's domain                           | pending (owner) |
+| Google OAuth client, ACM certificates, DNS                                  | needs the owner's domain                           | pending (owner) |
 | Restore rehearsal on RDS                                                    | local rehearsal in [RUNBOOK.md](RUNBOOK.md#backup) | pending (owner) |
 
 ## Architecture
@@ -30,21 +30,21 @@ Single region, **ap-south-1 (Mumbai)**, two Availability Zones. Defined in
    optimizer (Fargate, optional) ◄┘ api → http://optimizer:8090 (Service Connect)
                     │
    RDS for PostgreSQL 17 (PostGIS, pgvector)   ElastiCache for Valkey 8 (TLS)   S3 private bucket
-   Secrets Manager (one JSON secret + RDS-managed master secret)   CloudWatch logs/alarms   SES (mail)
+   Secrets Manager (one JSON secret + RDS-managed master secret)   CloudWatch logs/alarms   Google OAuth
 ```
 
 ### Choices and trade-offs
 
-| Decision                                 | Why                                                                                                                                                | Cost / failure implication                                                                                                                      |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| ECS Fargate (not EC2, not App Runner)    | No hosts to patch; per-task IAM roles and security groups; WebSockets through the ALB; the worker needs long-running jobs and ffmpeg.              | Pay per vCPU/GB-hour even when idle. EC2 would be cheaper at steady load but adds patching and capacity work.                                   |
-| One ALB, path routing                    | Browser traffic stays same-origin, so Better Auth cookies are first-party and no CORS is needed.                                                   | ~$18/month baseline. A single ALB spans two AZs.                                                                                                |
-| Private subnets + **one** NAT gateway    | Tasks have no public IPs. S3 traffic uses a free gateway endpoint instead of NAT.                                                                  | ~$41/month. If the NAT's AZ fails, outbound internet (mail, image pulls) stops until it recovers. `single_nat_gateway = false` adds one per AZ. |
-| RDS Single-AZ by default                 | Cheapest durable option; automated backups 7 days, PITR, deletion protection, final snapshot.                                                      | An AZ or instance failure means downtime until RDS recovers (minutes to an hour). `db_multi_az = true` roughly doubles database cost.           |
-| ElastiCache for Valkey, cluster mode off | BullMQ keeps one queue's keys together; `maxmemory-policy noeviction` so jobs are never silently evicted. Redis is disposable for correctness.     | One node: a failure drops queued jobs and live presence; the outbox in Postgres re-dispatches committed events, users re-run stress/renders.    |
-| S3 private bucket                        | Uploads and renders only through short-lived signed URLs after authorisation. SSE-S3, versioning, TLS-only policy, lifecycle on `renders/` (30 d). | Negligible at small scale.                                                                                                                      |
-| CloudFront optional                      | Edge caching of immutable assets for Indian users; off until a us-east-1 certificate is supplied.                                                  | Adds a dependency in front of the ALB; WebSockets pass through.                                                                                 |
-| x86_64 tasks by default                  | Matches the CI-tested images.                                                                                                                      | ARM64 (Graviton) saves ~$33/month at idle once images are built for `linux/arm64`.                                                              |
+| Decision                                 | Why                                                                                                                                                | Cost / failure implication                                                                                                                       |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| ECS Fargate (not EC2, not App Runner)    | No hosts to patch; per-task IAM roles and security groups; WebSockets through the ALB; the worker needs long-running jobs and ffmpeg.              | Pay per vCPU/GB-hour even when idle. EC2 would be cheaper at steady load but adds patching and capacity work.                                    |
+| One ALB, path routing                    | Browser traffic stays same-origin, so Better Auth cookies are first-party and no CORS is needed.                                                   | ~$18/month baseline. A single ALB spans two AZs.                                                                                                 |
+| Private subnets + **one** NAT gateway    | Tasks have no public IPs. S3 traffic uses a free gateway endpoint instead of NAT.                                                                  | ~$41/month. If the NAT's AZ fails, outbound internet (OAuth, image pulls) stops until it recovers. `single_nat_gateway = false` adds one per AZ. |
+| RDS Single-AZ by default                 | Cheapest durable option; automated backups 7 days, PITR, deletion protection, final snapshot.                                                      | An AZ or instance failure means downtime until RDS recovers (minutes to an hour). `db_multi_az = true` roughly doubles database cost.            |
+| ElastiCache for Valkey, cluster mode off | BullMQ keeps one queue's keys together; `maxmemory-policy noeviction` so jobs are never silently evicted. Redis is disposable for correctness.     | One node: a failure drops queued jobs and live presence; the outbox in Postgres re-dispatches committed events, users re-run stress/renders.     |
+| S3 private bucket                        | Uploads and renders only through short-lived signed URLs after authorisation. SSE-S3, versioning, TLS-only policy, lifecycle on `renders/` (30 d). | Negligible at small scale.                                                                                                                       |
+| CloudFront optional                      | Edge caching of immutable assets for Indian users; off until a us-east-1 certificate is supplied.                                                  | Adds a dependency in front of the ALB; WebSockets pass through.                                                                                  |
+| x86_64 tasks by default                  | Matches the CI-tested images.                                                                                                                      | ARM64 (Graviton) saves ~$33/month at idle once images are built for `linux/arm64`.                                                               |
 
 ### Versions verified against AWS documentation (2026-12-15)
 
@@ -79,7 +79,7 @@ Single region, **ap-south-1 (Mumbai)**, two Availability Zones. Defined in
 - **WebSockets**: ALB idle timeout 120 s. The client sends a heartbeat every 25 s and reconnects with
   its last sequence number, so no stickiness is needed and a deploy (which drops sockets) recovers
   automatically.
-- **Egress costs**: S3 traffic bypasses the NAT gateway. Everything else outbound (SES SMTP, optional
+- **Egress costs**: S3 traffic bypasses the NAT gateway. Everything else outbound (Google OAuth, optional
   Open-Meteo/AI providers, image pulls) is billed per GB at the NAT.
 - **TLS/DNS**: the owner creates an ACM certificate for the domain in ap-south-1 (and us-east-1 if
   CloudFront is used) and points DNS at the ALB (or CloudFront). Terraform does not manage DNS.
@@ -97,8 +97,8 @@ value is in Git, in Terraform state or in image layers.
 | `BETTER_AUTH_SECRET`     | api          | `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`                                                            |
 | `APP_ENCRYPTION_KEY`     | api, worker  | `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` (**back this up**: losing it makes stored budgets unreadable) |
 | `METRICS_TOKEN`          | api          | random 32+ characters                                                                                                                       |
-| `SMTP_USER`              | api          | SES SMTP username (IAM user with `ses:SendRawEmail` only)                                                                                   |
-| `SMTP_PASSWORD`          | api          | SES SMTP password derived for that user                                                                                                     |
+| `GOOGLE_CLIENT_ID`       | api          | Google OAuth Web application client ID for the public RoamTwice origin                                                                      |
+| `GOOGLE_CLIENT_SECRET`   | api          | Matching OAuth client secret, stored only in Secrets Manager                                                                                |
 
 Optional provider keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) are not wired into the task
 definitions; the app runs without them. Add them to the secret and the API task definition only after
@@ -109,8 +109,7 @@ deciding on an AI provider and its cost ceiling.
 1. An AWS account the owner controls, with billing alerts enabled and Cost Explorer tags `Project`
    activated (the budget filters on `Project=roamtwice`).
 2. Terraform ≥ 1.9 (validated with 1.17.3), AWS CLI v2, Docker with buildx, `jq`.
-3. A domain, an ACM certificate in ap-south-1 (and one in us-east-1 for CloudFront), SES domain
-   identity verified in ap-south-1 and out of the SES sandbox for real users.
+3. A domain, an ACM certificate in ap-south-1 (and one in us-east-1 for CloudFront), and a Google OAuth Web application with the public callback `https://<domain>/api/auth/callback/google`.
 4. An S3 bucket + key for Terraform state (`backend.hcl`, not committed).
 
 ## Setup order (exact commands)
@@ -174,8 +173,8 @@ production.
 2. Deploy to **staging** with the workflow; it builds, pushes immutable SHA tags, runs migrations as
    a one-off task (stops on a non-zero exit), rolls services with the ECS circuit breaker, then smokes
    `/api/v1/health/ready` and `/play/jaipur`.
-3. Staging smoke scenarios (manual, ~10 minutes): guest sample playback and repair; sign up (mail
-   arrives through SES); create a trip, invite a second account in a private window, edit live;
+3. Staging smoke scenarios (manual, ~10 minutes): guest sample playback and repair; continue with
+   Google as a test owner, create a trip, invite a guest in a private window without an account, and edit live;
    Travel Mode offline check-in and reconnect; render a recap video and download it; publish and
    revoke a share from a third, signed-out browser.
 4. Promote the same SHA to **production** with the workflow (environment `production`, its own
@@ -232,7 +231,6 @@ Items that cost nothing in this design, and when they would start to:
 | Weather            | Fixture mode in the task definition                                                       | `WEATHER_MODE=live`: Open-Meteo is free for non-commercial use only; check terms       |
 | AI tokens          | Not wired; the deterministic parser is used                                               | A provider key is added: cost per request × `AI_MAX_REQUESTS_PER_USER_PER_DAY` × users |
 | Rail/fare provider | None (no authorised Indian provider; see [API_RESEARCH.md](API_RESEARCH.md))              | An agreement is signed; fees are per that contract                                     |
-| SES                | Low volume; SES charges per 1,000 emails                                                  | Volume grows (verification and invite mail only)                                       |
 
 Savings levers: Graviton tasks (−$33/month idle), tasks in public subnets without NAT (−$30/month;
 weaker isolation), Compute Savings Plans for Fargate, `desired_count = 0` for staging outside
@@ -241,7 +239,7 @@ working hours (`aws ecs update-service --desired-count 0`), RDS stop for up to 7
 ### Quotas to check before launch
 
 Fargate On-Demand vCPU (default per-region quota is usually sufficient for < 20 vCPU), Elastic IPs
-(5 per region), ALBs per region (50), SES sending quota (sandbox: 200/day; request production access),
+(5 per region), ALBs per region (50), Google OAuth app testing/publishing limits,
 RDS instances (40). View in Service Quotas for ap-south-1.
 
 ## Shutdown and teardown

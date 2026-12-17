@@ -63,11 +63,10 @@ locals {
   image      = { for k in local.images : k => "${aws_ecr_repository.app[k].repository_url}:${var.image_tag}" }
   secret_arn = aws_secretsmanager_secret.app.arn
   app_url    = "https://${var.domain_name}"
-  smtp_host  = "email-smtp.${var.region}.amazonaws.com"
 
   secret = { for k in [
     "DATABASE_URL", "MIGRATION_DATABASE_URL", "REDIS_URL", "BETTER_AUTH_SECRET",
-    "APP_ENCRYPTION_KEY", "METRICS_TOKEN", "SMTP_USER", "SMTP_PASSWORD",
+    "APP_ENCRYPTION_KEY", "METRICS_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
   ] : k => { name = k, valueFrom = "${local.secret_arn}:${k}::" } }
 
   common_env = [
@@ -122,16 +121,11 @@ resource "aws_ecs_task_definition" "api" {
       # Proxies whose X-Forwarded-For entries are trusted: the ALB, plus CloudFront when enabled.
       { name = "TRUST_PROXY_HOPS", value = local.cdn_enabled ? "2" : "1" },
       { name = "NEXT_PUBLIC_APP_URL", value = local.app_url },
-      { name = "AUTH_REQUIRE_EMAIL_VERIFICATION", value = "true" },
-      { name = "SMTP_HOST", value = local.smtp_host },
-      { name = "SMTP_PORT", value = "587" },
-      { name = "SMTP_SECURE", value = "false" },
-      { name = "MAIL_FROM", value = var.mail_from },
       { name = "WEATHER_MODE", value = "fixture" },
       { name = "MODERATOR_EMAILS", value = var.moderator_emails },
       { name = "OPTIMIZER_URL", value = var.services.optimizer.desired_count > 0 ? "http://optimizer:8090" : "" },
     ])
-    secrets = [for k in ["DATABASE_URL", "REDIS_URL", "BETTER_AUTH_SECRET", "APP_ENCRYPTION_KEY", "METRICS_TOKEN", "SMTP_USER", "SMTP_PASSWORD"] : local.secret[k]]
+    secrets = [for k in ["DATABASE_URL", "REDIS_URL", "BETTER_AUTH_SECRET", "APP_ENCRYPTION_KEY", "METRICS_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] : local.secret[k]]
     healthCheck = {
       command     = ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval    = 15

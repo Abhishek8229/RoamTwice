@@ -2,9 +2,9 @@ import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import type { Db } from '@roamtwice/db';
 import type { Env } from './env';
-import type { Mailer } from './lib/mail';
+import { anonymous } from 'better-auth/plugins/anonymous';
 
-export function createAuth(env: Env, db: Db, mailer: Mailer) {
+export function createAuth(env: Env, db: Db) {
   const appUrl = env.NEXT_PUBLIC_APP_URL;
   return betterAuth({
     appName: 'RoamTwice',
@@ -14,33 +14,21 @@ export function createAuth(env: Env, db: Db, mailer: Mailer) {
     secret: env.BETTER_AUTH_SECRET,
     trustedOrigins: [appUrl],
     database: prismaAdapter(db, { provider: 'postgresql' }),
-    emailAndPassword: {
-      enabled: true,
-      minPasswordLength: 10,
-      maxPasswordLength: 128,
-      requireEmailVerification: env.AUTH_REQUIRE_EMAIL_VERIFICATION,
-      revokeSessionsOnPasswordReset: true,
-      resetPasswordTokenExpiresIn: 60 * 30,
-      sendResetPassword: async ({ user, url }) => {
-        await mailer.send(
-          user.email,
-          'Reset your RoamTwice password',
-          `Reset your password (valid for 30 minutes):\n${url}\n\nIf you did not ask for this, ignore this email.`,
-        );
-      },
-    },
-    emailVerification: {
-      sendOnSignUp: true,
-      autoSignInAfterVerification: true,
-      expiresIn: 60 * 60 * 24,
-      sendVerificationEmail: async ({ user, url }) => {
-        await mailer.send(
-          user.email,
-          'Verify your RoamTwice email',
-          `Welcome to RoamTwice.\n\nConfirm your email to save trips:\n${url}\n\nThis link expires in 24 hours.`,
-        );
-      },
-    },
+    emailAndPassword: { enabled: false },
+    socialProviders:
+      env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
+        ? {
+            google: {
+              clientId: env.GOOGLE_CLIENT_ID,
+              clientSecret: env.GOOGLE_CLIENT_SECRET,
+              prompt: 'select_account',
+            },
+          }
+        : {},
+    account: { encryptOAuthTokens: true },
+    // Only the server can create a guest session after checking an invitation. Keep guest
+    // membership history if someone later signs in to a separate Google account.
+    plugins: [anonymous({ disableDeleteAnonymousUser: true })],
     session: {
       expiresIn: 60 * 60 * 24 * 14,
       updateAge: 60 * 60 * 24,

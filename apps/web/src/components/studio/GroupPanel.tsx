@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Link2, ShieldCheck, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Field, inputClass } from '@/components/AppShell';
 import { Badge, Button, ErrorNote, Switch } from '@/components/ui/primitives';
 import { Decisions } from './Decisions';
@@ -10,6 +10,8 @@ import { TripLimits } from './TripLimits';
 import { toast } from '@/components/ui/Toast';
 import { api } from '@/lib/api';
 import { inr } from '@/lib/format';
+import { useSession } from '@/lib/auth-client';
+import QRCode from 'qrcode';
 import { canOrganize, type BranchHead, type PresenceEntry, type TripInfo } from '@/lib/trip';
 
 interface PrivateData {
@@ -37,6 +39,7 @@ export function GroupPanel({
 }) {
   const qc = useQueryClient();
   const role = info.me.role;
+  const { data: session } = useSession();
   const [inviteRole, setInviteRole] = useState<'editor' | 'viewer' | 'organizer'>('editor');
   const [lastInvite, setLastInvite] = useState<string | null>(null);
   const invalidate = () => qc.invalidateQueries({ queryKey: ['trip', tripId] });
@@ -195,7 +198,7 @@ export function GroupPanel({
             );
           })}
         </ul>
-        {canOrganize(role) && (
+        {canOrganize(role) && !session?.user.isAnonymous && (
           <div className="mt-3 rounded-2xl border border-white/10 p-3">
             <div className="flex flex-wrap items-end gap-2">
               <div className="flex-1">
@@ -224,18 +227,23 @@ export function GroupPanel({
               </Button>
             </div>
             {lastInvite && (
-              <div className="mt-2 flex items-center gap-2 rounded-xl bg-ink-800 p-2">
-                <code className="min-w-0 flex-1 truncate text-xs">{lastInvite}</code>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<Copy className="size-3.5" />}
-                  onClick={() =>
-                    navigator.clipboard.writeText(lastInvite).then(() => toast('Link copied', 'ok'))
-                  }
-                >
-                  Copy
-                </Button>
+              <div className="mt-2 space-y-2 rounded-xl bg-ink-800 p-2">
+                <InviteQr link={lastInvite} />
+                <div className="flex items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate text-xs">{lastInvite}</code>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<Copy className="size-3.5" />}
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(lastInvite)
+                        .then(() => toast('Link copied', 'ok'))
+                    }
+                  >
+                    Copy
+                  </Button>
+                </div>
               </div>
             )}
             <p className="mt-2 text-xs text-ink-400">
@@ -365,6 +373,24 @@ export function GroupPanel({
       <TripLimits tripId={tripId} head={head} />
 
       <Decisions tripId={tripId} info={info} head={head} />
+    </div>
+  );
+}
+
+/** Generate on this device so the private invite token never reaches a third-party QR service. */
+function InviteQr({ link }: { link: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const target = canvas.current;
+    if (target)
+      void QRCode.toCanvas(target, link, { width: 176, margin: 4 }).catch(() => setFailed(true));
+  }, [link]);
+  return (
+    <div className="space-y-1">
+      <p className="text-xs text-ink-300">Scan to join, no account needed.</p>
+      <canvas ref={canvas} role="img" aria-label="Trip invite QR code" hidden={failed} />
+      {failed && <p className="text-xs text-ink-300">QR unavailable. Copy the link instead.</p>}
     </div>
   );
 }

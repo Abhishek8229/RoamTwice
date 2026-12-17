@@ -46,18 +46,21 @@ test('a second traveler joins by invite, sees live updates, and loses access whe
   const pa = await a.newPage();
   const pb = await b.newPage();
   await signUpVerified(a, 'Host');
-  await signUpVerified(b, 'Guest');
   const created = await (
     await a.request.post('/api/v1/trips', { data: { source: 'sample', sampleId: 'jaipur' } })
   ).json();
-  const inv = await (
-    await a.request.post(`/api/v1/trips/${created.tripId}/invites`, { data: { role: 'editor' } })
-  ).json();
   await pa.goto(`/trips/${created.tripId}`);
   await expect(pa.getByRole('heading', { name: 'Jaipur weekend' })).toBeVisible();
-
-  await pb.goto(new URL(inv.url).pathname);
-  await pb.getByRole('button', { name: /Join/ }).click();
+  await pa.getByRole('tab', { name: 'Group' }).click();
+  await pa.getByRole('button', { name: 'Create link' }).click();
+  const qr = pa.getByRole('img', { name: 'Trip invite QR code' });
+  await expect(qr).toBeVisible();
+  await expect(qr).toHaveAttribute('width', '176');
+  const link = pa.locator('code').filter({ hasText: /\/invite\// });
+  await expect(link).toBeVisible();
+  await pb.goto(new URL(await link.innerText()).pathname);
+  await pb.getByLabel('Your display name').fill('Guest');
+  await pb.getByRole('button', { name: 'Join as guest' }).click();
   await expect(pb).toHaveURL(new RegExp(`/trips/${created.tripId}`));
   await expect(pb.getByRole('heading', { name: 'Jaipur weekend' })).toBeVisible();
 

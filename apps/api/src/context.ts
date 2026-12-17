@@ -7,7 +7,6 @@ import type { Db } from '@roamtwice/db';
 import type { Auth } from './auth';
 import type { Env } from './env';
 import type { Cipher } from './lib/crypto';
-import type { Mailer } from './lib/mail';
 import type { Hub } from './ws/hub';
 import type { Storage } from './lib/storage';
 import type { AiModel } from './services/ai';
@@ -25,7 +24,6 @@ export interface AppDeps {
   readonly redis: Redis;
   readonly auth: Auth;
   readonly cipher: Cipher;
-  readonly mailer: Mailer;
   readonly queues: Queues;
   readonly hub: Hub;
   readonly storage: Storage;
@@ -41,6 +39,7 @@ export interface SessionUser {
   readonly email: string;
   readonly name: string;
   readonly emailVerified: boolean;
+  readonly isAnonymous: boolean;
 }
 
 declare module 'fastify' {
@@ -55,7 +54,13 @@ export async function currentUser(deps: AppDeps, req: FastifyRequest): Promise<S
   const session = await deps.auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
   const u = session?.user;
   req.sessionUser = u
-    ? { id: u.id, email: u.email, name: u.name, emailVerified: u.emailVerified }
+    ? {
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        emailVerified: u.emailVerified,
+        isAnonymous: u.isAnonymous ?? false,
+      }
     : null;
   if (u) {
     const row = await deps.db.user.findUnique({ where: { id: u.id }, select: { deletedAt: true } });
@@ -68,6 +73,17 @@ export async function requireUser(deps: AppDeps, req: FastifyRequest): Promise<S
   const u = await currentUser(deps, req);
   if (!u) throw errors.unauthenticated();
   return u;
+}
+
+/** Only a signed-in Google account may own a trip or issue invites. */
+export async function requireOwnerAccount(
+  deps: AppDeps,
+  req: FastifyRequest,
+): Promise<SessionUser> {
+  const user = await requireUser(deps, req);
+  if (user.isAnonymous)
+    throw errors.forbidden('Continue with Google to own a trip or send invites');
+  return user;
 }
 
 export function idempotencyKey(req: FastifyRequest): string | undefined {

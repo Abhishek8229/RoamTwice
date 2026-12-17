@@ -26,7 +26,7 @@ git clone https://github.com/Abhishek8229/RoamTwice.git && cd RoamTwice
 pnpm install --frozen-lockfile
 cp .env.example .env          # then replace BETTER_AUTH_SECRET and APP_ENCRYPTION_KEY (see comments)
 pnpm run doctor               # checks versions, .env, ports and services without printing secrets
-pnpm infra:up                 # Postgres 17 + PostGIS + pgvector, Redis, SeaweedFS (S3), Mailpit; waits for health
+pnpm infra:up                 # Postgres 17 + PostGIS + pgvector, Redis, SeaweedFS (S3); waits for health
 pnpm db:generate              # Prisma client
 pnpm db:migrate               # prisma migrate deploy, as the owner role (MIGRATION_DATABASE_URL)
 pnpm db:seed                  # place catalogue rows; safe to run twice
@@ -35,7 +35,7 @@ pnpm dev                      # web :3000, API :4000, worker (health on :4100)
 
 Use `pnpm run doctor`, not `pnpm doctor`: the bare form runs pnpm's own built-in command.
 
-Open <http://localhost:3000>. Sign-up emails (verification, password reset) arrive in Mailpit at <http://localhost:28025>.
+Open <http://localhost:3000>. The guest sample requires no credentials.
 Stop with `Ctrl+C` and `pnpm infra:down`. Add `-v` to `docker compose down` only if you want to wipe local data.
 
 ### Host ports
@@ -43,15 +43,14 @@ Stop with `Ctrl+C` and `pnpm infra:down`. Add `-v` to `docker compose down` only
 All ports come from `docker-compose.yml` and can be overridden with the variable shown before `pnpm infra:up`
 (then update the matching URL in `.env`).
 
-| Service                      | Host port     | Override                        | Started by                                     |
-| ---------------------------- | ------------- | ------------------------------- | ---------------------------------------------- |
-| Postgres (PostGIS, pgvector) | 25432         | `POSTGRES_PORT`                 | `pnpm infra:up`                                |
-| Redis                        | 26379         | `REDIS_PORT`                    | `pnpm infra:up`                                |
-| S3 API (SeaweedFS)           | 28333         | `S3_PORT`                       | `pnpm infra:up`                                |
-| Mailpit SMTP / web UI        | 21025 / 28025 | `SMTP_PORT` / `MAILPIT_UI_PORT` | `pnpm infra:up`                                |
-| Optimizer (Python OR-Tools)  | 28090         | `OPTIMIZER_PORT`                | `docker compose --profile optimizer up -d`     |
-| Prometheus                   | 29090         | `PROMETHEUS_PORT`               | `docker compose --profile observability up -d` |
-| Grafana                      | 23000         | `GRAFANA_PORT`                  | `docker compose --profile observability up -d` |
+| Service                      | Host port | Override          | Started by                                     |
+| ---------------------------- | --------- | ----------------- | ---------------------------------------------- |
+| Postgres (PostGIS, pgvector) | 25432     | `POSTGRES_PORT`   | `pnpm infra:up`                                |
+| Redis                        | 26379     | `REDIS_PORT`      | `pnpm infra:up`                                |
+| S3 API (SeaweedFS)           | 28333     | `S3_PORT`         | `pnpm infra:up`                                |
+| Optimizer (Python OR-Tools)  | 28090     | `OPTIMIZER_PORT`  | `docker compose --profile optimizer up -d`     |
+| Prometheus                   | 29090     | `PROMETHEUS_PORT` | `docker compose --profile observability up -d` |
+| Grafana                      | 23000     | `GRAFANA_PORT`    | `docker compose --profile observability up -d` |
 
 The web app (3000), API (4000) and worker health server (4100, `WORKER_HEALTH_PORT`) run on the host, not in Docker.
 
@@ -70,6 +69,25 @@ pnpm --filter @roamtwice/web start      # next start --port 3000
 The API and worker load the root `.env`. The web app reads `API_INTERNAL_URL` and `NEXT_PUBLIC_*` from the process
 environment; Next.js does not load the root `.env`, and `NEXT_PUBLIC_*` values are fixed at build time. The defaults
 match local development.
+
+## Google sign-in and guest invitations
+
+Owners use one **Continue with Google** flow for both creating and returning to an account. Configure
+a Google OAuth **Web application** using the [Google provider setup](https://better-auth.com/docs/authentication/google).
+Register `http://localhost:3000/api/auth/callback/google` for local development, and
+`https://<your-domain>/api/auth/callback/google` for deployment, matching `NEXT_PUBLIC_APP_URL`.
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server's ignored `.env` for local use, then
+restart the API. Never use a `NEXT_PUBLIC_` key prefix or commit the secret. If both credentials are
+absent, the sample remains usable and owner sign-in explains that Google is not configured.
+
+In Trip Studio's Group tab, create a link and share the link or let a traveler scan its QR code.
+Visitors choose a display name and join without email, an account or a Google sign-in. They keep the
+invite's role and reach the same trip from the same browser session. QR codes are generated locally.
+
+Existing password sign-ins are disabled. The migration removes password credentials and revokes
+password-only sessions without deleting owners or their trips. Existing owners should use the Google
+account with the same verified email address. If that address cannot be used with Google, contact the
+instance operator before migrating; there is no automatic account transfer to a different address.
 
 ## Optional settings and credentials
 
@@ -140,7 +158,6 @@ Delivery: [Roadmap](docs/ROADMAP.md) · [Progress](docs/PROGRESS.md) · [Project
 | `ERR_PNPM_IGNORED_BUILDS`                   | Add the package to `allowBuilds` in `pnpm-workspace.yaml` only if you trust it              |
 | Port in use                                 | Override the port variable from the table above before `pnpm infra:up` and update `.env`    |
 | `pnpm doctor` prints pnpm's own report      | Use `pnpm run doctor`                                                                       |
-| Sign-in says verify email                   | Open the link from Mailpit (<http://localhost:28025>)                                       |
 | 2D map instead of 3D                        | WebGL unavailable or disabled in settings; the 2D view uses the same simulation             |
 
 ## License

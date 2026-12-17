@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Production-like smoke test of the built images against the local Compose services.
 # Usage: scripts/smoke-images.sh <tag>   (images roamtwice-{api,worker,web,migrate,optimizer}:<tag>)
-# Requires: docker compose services up (postgres redis s3 mailpit) and a filled-in .env.
+# Requires: docker compose services up (postgres redis s3) and a filled-in .env.
 set -euo pipefail
 TAG="${1:-local}"
 ENV_FILE="${ENV_FILE:-.env}"

@@ -28,16 +28,8 @@ const EnvSchema = z.object({
       (v) => Buffer.from(v, 'base64').length === 32,
       'APP_ENCRYPTION_KEY must be 32 bytes, base64',
     ),
-  AUTH_REQUIRE_EMAIL_VERIFICATION: z
-    .string()
-    .optional()
-    .transform((v) => v !== 'false'),
-  SMTP_HOST: z.string().default('localhost'),
-  SMTP_PORT: z.coerce.number().int().default(21025),
-  SMTP_SECURE: bool,
-  SMTP_USER: z.string().optional(),
-  SMTP_PASSWORD: z.string().optional(),
-  MAIL_FROM: z.string().default('RoamTwice <no-reply@roamtwice.local>'),
+  GOOGLE_CLIENT_ID: z.string().trim().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().trim().optional(),
   S3_ENDPOINT: z.string().optional(),
   S3_REGION: z.string().default('us-east-1'),
   S3_BUCKET: z.string().default('roamtwice-private'),
@@ -66,6 +58,10 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
       .map((i) => `  - ${i.path.join('.')}: ${i.message}`)
       .join('\n');
     throw new Error(`Invalid environment configuration:\n${issues}\nSee .env.example.`);
+  }
+  const { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET } = parsed.data;
+  if (Boolean(GOOGLE_CLIENT_ID) !== Boolean(GOOGLE_CLIENT_SECRET)) {
+    throw new Error('Set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or leave both unset.');
   }
   return parsed.data;
 }

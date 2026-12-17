@@ -1,17 +1,14 @@
 'use client';
 
-import Link from 'next/link';
 import { use, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { AppShell } from '@/components/AppShell';
+import { AppShell, Field, inputClass } from '@/components/AppShell';
 import { Button, Card, ErrorNote, Spinner } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/auth-client';
 
 export default function InvitePage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params);
-  const router = useRouter();
   const { data: session, isPending } = useSession();
   const info = useQuery({
     queryKey: ['invite', token],
@@ -20,6 +17,7 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
     retry: false,
   });
   const [busy, setBusy] = useState(false);
+  const [name, setName] = useState('');
   const [error, setError] = useState<unknown>(null);
   return (
     <AppShell>
@@ -49,41 +47,52 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
             <div className="mt-5">
               {isPending ? (
                 <Spinner />
-              ) : session?.user ? (
-                <Button
-                  variant="primary"
-                  busy={busy}
-                  onClick={async () => {
+              ) : (
+                <form
+                  className="space-y-3"
+                  onSubmit={async (event) => {
+                    event.preventDefault();
                     setBusy(true);
+                    setError(null);
                     try {
                       const r = await api<{ tripId: string }>('/api/v1/invites/accept', {
                         method: 'POST',
-                        json: { token },
+                        json: session?.user ? { token } : { token, name: name.trim() },
                       });
-                      router.push(`/trips/${r.tripId}`);
+                      // Reload so the newly issued HttpOnly guest cookie drives all app state.
+                      window.location.assign('/trips/' + r.tripId);
                     } catch (e) {
                       setError(e);
                       setBusy(false);
                     }
                   }}
                 >
-                  Join as {session.user.name}
-                </Button>
-              ) : (
-                <div className="flex gap-2">
-                  <Link
-                    href={`/sign-up?next=/invite/${token}`}
-                    className="tactile inline-flex h-11 items-center rounded-pill bg-ember px-4 font-semibold text-ink-950"
+                  {!session?.user && (
+                    <Field
+                      id="guest-name"
+                      label="Your display name"
+                      hint="No account or email needed."
+                    >
+                      <input
+                        id="guest-name"
+                        className={inputClass}
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        required
+                        maxLength={80}
+                        autoComplete="name"
+                      />
+                    </Field>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    busy={busy}
+                    disabled={!session?.user && !name.trim()}
                   >
-                    Create account to join
-                  </Link>
-                  <Link
-                    href={`/sign-in?next=/invite/${token}`}
-                    className="tactile inline-flex h-11 items-center rounded-pill bg-ink-700 px-4 font-semibold"
-                  >
-                    Sign in
-                  </Link>
-                </div>
+                    {session?.user ? 'Join as ' + session.user.name : 'Join as guest'}
+                  </Button>
+                </form>
               )}
             </div>
           </>

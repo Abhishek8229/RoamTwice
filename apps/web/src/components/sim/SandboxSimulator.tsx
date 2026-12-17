@@ -106,7 +106,7 @@ export function SandboxSimulator({ sampleId }: { sampleId: string }) {
         },
       });
       localStorage.setItem('roamtwice-claim', JSON.stringify(r));
-      router.push(`/sign-up?claim=${r.draftId}`);
+      router.push(`/sign-in?claim=${r.draftId}`);
     } catch (err) {
       toast((err as Error).message, 'risk');
     } finally {

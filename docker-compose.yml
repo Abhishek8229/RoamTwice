@@ -60,21 +60,6 @@ services:
       timeout: 3s
       retries: 40
     restart: unless-stopped
-  mailpit:
-    image: axllent/mailpit:v1.24
-    # Test suites send thousands of verification mails; keep only the newest so the catcher stays fast.
-    environment:
-      MP_MAX_MESSAGES: '2000'
-    ports:
-      - '${SMTP_PORT:-21025}:1025'
-      - '${MAILPIT_UI_PORT:-28025}:8025'
-    healthcheck:
-      test: ['CMD', '/mailpit', 'readyz']
-      interval: 3s
-      timeout: 3s
-      retries: 30
-    restart: unless-stopped
-
   optimizer:
     profiles: ['optimizer']
     build: ./services/optimizer

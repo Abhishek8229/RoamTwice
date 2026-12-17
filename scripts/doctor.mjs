@@ -81,8 +81,6 @@ if (process.platform === 'win32') {
     ['Postgres', 25432, 'POSTGRES_PORT'],
     ['Redis', 26379, 'REDIS_PORT'],
     ['S3 (SeaweedFS)', 28333, 'S3_PORT'],
-    ['Mailpit SMTP', 21025, 'SMTP_PORT'],
-    ['Mailpit UI', 28025, 'MAILPIT_UI_PORT'],
     ['Web', 3000, 'WEB_PORT'],
     ['API', 4000, 'API_PORT'],
   ]) {
@@ -100,7 +98,6 @@ for (const [name, p] of [
   ['Postgres', 25432],
   ['Redis', 26379],
   ['S3 (SeaweedFS)', 28333],
-  ['Mailpit SMTP', 21025],
 ]) {
   check(`${name} on :${p}`, await port(p), 'pnpm infra:up');
 }

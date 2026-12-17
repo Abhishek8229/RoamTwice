@@ -421,7 +421,7 @@ describe('session expiry and revocation (requirement 3)', () => {
     expect(await withTimeout(live.closed)).toEqual({ code: 4001, reason: 'session ended' });
     expect((await as(h, u).get('/api/v1/trips')).status).toBe(401);
     expect(await withTimeout((await openSocket(u.cookie)).closed)).toMatchObject({ code: 4001 });
-    // Exactly the signed-out session row is gone (verification's auto sign-in made another).
+    // Exactly the signed-out Google session row is gone.
     expect(await h.db.session.count({ where: { userId: u.id } })).toBe(sessionsBefore - 1);
   });
 });

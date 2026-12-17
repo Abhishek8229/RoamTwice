@@ -15,7 +15,7 @@
                           │                           └──► PostgreSQL, Redis, object storage
                           └──► Optimizer (Python CP-SAT, optional, numeric inputs only)
  Object storage (S3 API; SeaweedFS locally): private uploads and renders via short-lived signed URLs
- Mail (SMTP; Mailpit locally)
+ Google OAuth (owner identity)
  External, optional: OpenFreeMap tiles, AWS terrain tiles, Open-Meteo (WEATHER_MODE=live), AI provider,
                      any public web page a traveler imports by link
 ```

@@ -207,6 +207,6 @@ resource "aws_s3_bucket_policy" "private" {
 
 resource "aws_secretsmanager_secret" "app" {
   name                    = "roamtwice/${var.environment}/app"
-  description             = "JSON keys: DATABASE_URL, MIGRATION_DATABASE_URL, REDIS_URL, BETTER_AUTH_SECRET, APP_ENCRYPTION_KEY, METRICS_TOKEN, SMTP_USER, SMTP_PASSWORD"
+  description             = "JSON keys: DATABASE_URL, MIGRATION_DATABASE_URL, REDIS_URL, BETTER_AUTH_SECRET, APP_ENCRYPTION_KEY, METRICS_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET"
   recovery_window_in_days = 7
 }

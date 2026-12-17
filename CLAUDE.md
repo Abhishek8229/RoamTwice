@@ -6,20 +6,20 @@ change one assumption, compare a repair and decide together. The full build cont
 
 ## Commands (run from the repo root)
 
-| Task                                                           | Command                                                           |
-| -------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Check prerequisites                                            | `pnpm run doctor` (bare `pnpm doctor` is pnpm's own check)        |
-| Install                                                        | `pnpm install --frozen-lockfile`                                  |
-| Local services (Postgres+PostGIS+pgvector, Redis, S3, Mailpit) | `pnpm infra:up` / `pnpm infra:down`                               |
-| Migrate / seed                                                 | `pnpm db:migrate` then `pnpm db:seed`                             |
-| Run web + API + worker                                         | `pnpm dev` (web http://localhost:3000, API http://localhost:4000) |
-| Unit tests                                                     | `pnpm test`                                                       |
-| Integration tests (real DB/Redis)                              | `pnpm test:integration`                                           |
-| Browser tests                                                  | `pnpm test:e2e`                                                   |
-| Optimizer tests                                                | `pnpm test:optimizer`                                             |
-| Lint / types / format                                          | `pnpm lint`, `pnpm typecheck`, `pnpm format:check`                |
-| Everything CI runs                                             | `pnpm verify`                                                     |
-| Rebuild map + route data                                       | `pnpm geodata`                                                    |
+| Task                                                  | Command                                                           |
+| ----------------------------------------------------- | ----------------------------------------------------------------- |
+| Check prerequisites                                   | `pnpm run doctor` (bare `pnpm doctor` is pnpm's own check)        |
+| Install                                               | `pnpm install --frozen-lockfile`                                  |
+| Local services (Postgres+PostGIS+pgvector, Redis, S3) | `pnpm infra:up` / `pnpm infra:down`                               |
+| Migrate / seed                                        | `pnpm db:migrate` then `pnpm db:seed`                             |
+| Run web + API + worker                                | `pnpm dev` (web http://localhost:3000, API http://localhost:4000) |
+| Unit tests                                            | `pnpm test`                                                       |
+| Integration tests (real DB/Redis)                     | `pnpm test:integration`                                           |
+| Browser tests                                         | `pnpm test:e2e`                                                   |
+| Optimizer tests                                       | `pnpm test:optimizer`                                             |
+| Lint / types / format                                 | `pnpm lint`, `pnpm typecheck`, `pnpm format:check`                |
+| Everything CI runs                                    | `pnpm verify`                                                     |
+| Rebuild map + route data                              | `pnpm geodata`                                                    |
 
 ## Layout
 

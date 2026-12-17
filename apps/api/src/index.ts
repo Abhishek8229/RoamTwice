@@ -4,7 +4,6 @@ import { createDb } from '@roamtwice/db';
 import { createAuth } from './auth';
 import { loadEnv } from './env';
 import { makeCipher } from './lib/crypto';
-import { createMailer } from './lib/mail';
 import { createStorage } from './lib/storage';
 import { buildServer } from './server';
 import { createDispatcher } from './services/outbox';
@@ -29,16 +28,14 @@ async function main() {
 
   const { app, deps } = await buildServer(
     (log) => {
-      const mailer = createMailer(env, log);
       const hub = createHub(db, sub, pub, log);
       dispatcher = createDispatcher(db, pub, log);
       return {
         env,
         db,
         redis,
-        auth: createAuth(env, db, mailer),
+        auth: createAuth(env, db),
         cipher: makeCipher(env.APP_ENCRYPTION_KEY),
-        mailer,
         queues,
         hub,
         storage,

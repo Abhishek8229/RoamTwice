@@ -9,12 +9,12 @@ Operating RoamTwice locally and, once the owner deploys it, on AWS
 pnpm install --frozen-lockfile
 cp .env.example .env            # defaults work offline; no paid keys
 pnpm run doctor                 # versions, .env, Windows-reserved ports, service ports
-pnpm infra:up                   # Postgres+PostGIS+pgvector :25432, Redis :26379, S3 :28333, Mailpit :21025/:28025
+pnpm infra:up                   # Postgres+PostGIS+pgvector :25432, Redis :26379, S3 :28333
 pnpm db:generate && pnpm db:migrate && pnpm db:seed
 pnpm dev                        # web http://localhost:3000, API http://localhost:4000, worker
 ```
 
-Mail (verification links, invites) is caught by Mailpit at http://localhost:28025.
+Owners sign in with Google. See [local OAuth setup](../README.md#google-sign-in-and-guest-invitations). Invited guests use the trip link or QR without creating an account.
 
 Production-like local run: `pnpm build`, then `pnpm --filter @roamtwice/api start`,
 `pnpm --filter @roamtwice/worker start`, `pnpm --filter @roamtwice/web start`. Container images:

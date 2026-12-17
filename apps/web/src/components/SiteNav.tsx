@@ -29,21 +29,12 @@ export function SiteNav({ tone = 'dark' }: { tone?: 'dark' | 'glass' }) {
             My trips
           </Link>
         ) : (
-          <>
-            <Link
-              href="/sign-in"
-              className="whitespace-nowrap rounded-pill px-3 py-2 text-ink-200 hover:bg-white/10 hover:text-white"
-            >
-              Sign in
-            </Link>
-            <Link
-              href="/sign-up"
-              className="whitespace-nowrap rounded-pill bg-white px-4 py-2 font-semibold text-ink-950"
-            >
-              <span className="sm:hidden">Join</span>
-              <span className="hidden sm:inline">Create account</span>
-            </Link>
-          </>
+          <Link
+            href="/sign-in"
+            className="whitespace-nowrap rounded-pill bg-white px-4 py-2 font-semibold text-ink-950"
+          >
+            Sign in
+          </Link>
         )}
       </div>
     </nav>

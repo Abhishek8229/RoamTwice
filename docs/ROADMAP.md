@@ -55,7 +55,7 @@ How they run:
 Cross-cutting: `api.test.ts` "identity and isolation" (stage 4) and "revisions, stale writes and idempotency" (stage 8);
 `schema.test.ts` (extensions, no migration drift, uniqueness and cascade constraints, PostGIS radius queries, least-privilege
 role); `a11y.spec.ts` (axe on guest and signed-in screens); `crossbrowser.spec.ts` (landing, guest what-if, sign-up with
-email verification).
+Google sign-in).
 
 ### Browser specs
 
@@ -63,7 +63,7 @@ email verification).
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
 | `a11y.spec.ts`           | No serious axe violations on guest and signed-in screens; keyboard-only timeline, seek, play/pause and what-if                                         | F02, F03      |
 | `branches.spec.ts`       | Branch an alternative, change it, compare and merge; both histories kept                                                                               | F07           |
-| `crossbrowser.spec.ts`   | Landing globe or list fallback; guest late-start what-if; sign-up, email verification, dashboard                                                       | F02, F03      |
+| `crossbrowser.spec.ts`   | Landing globe or list fallback; guest late-start what-if; Google sign-in, dashboard                                                                    | F02, F03      |
 | `decisions.spec.ts`      | Decision rule, visible tie, destination proposal, anchored comment, stale votes, approval and finalise                                                 | F04           |
 | `discover.spec.ts`       | Group intake answers change an explained destination comparison; unsupported origin explains the coverage gap                                          | F01, F05      |
 | `edits.spec.ts`          | A described change is previewed, explained and applied on confirmation                                                                                 | F01           |

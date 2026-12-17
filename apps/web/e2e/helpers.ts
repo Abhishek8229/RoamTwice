@@ -1,8 +1,9 @@
 import type { APIRequestContext, APIResponse, BrowserContext } from '@playwright/test';
+import { googleCallback } from '../../api/test/google-oauth-fixture.mjs';
 
-const MAILPIT = process.env.MAILPIT_URL ?? 'http://localhost:28025';
+const ORIGIN = new URL(process.env.E2E_BASE_URL ?? 'http://localhost:3000').origin;
 
-/** Register through the real auth flow: sign-up → verification mail (Mailpit) → verified session in this context. */
+/** Authenticate via the real OAuth flow backed by the isolated test provider. */
 export async function signUpVerified(
   context: BrowserContext,
   name: string,
@@ -10,38 +11,27 @@ export async function signUpVerified(
 ): Promise<{ email: string }> {
   const email =
     fixedEmail ??
-    `${name.toLowerCase()}-${Date.now()}-${Math.floor(Math.random() * 1e4)}@example.test`;
-  const password = 'correct-horse-battery-staple';
+    name.toLowerCase() + '-' + Date.now() + '-' + Math.floor(Math.random() * 1e4) + '@example.test';
   const req = context.request;
-  // Auth endpoints are rate limited per IP (every test runs from 127.0.0.1); wait out a 429 rather than disabling the limit.
+  // Auth endpoints are rate limited per IP. Honor the retry hint instead of removing the limit.
   const r = await politely(() =>
-    req.post('/api/auth/sign-up/email', {
-      data: { name, email, password },
-      headers: { origin: 'http://localhost:3000' },
+    req.post('/api/auth/sign-in/social', {
+      data: { provider: 'google', callbackURL: '/dashboard', disableRedirect: true },
+      headers: { origin: ORIGIN },
     }),
   );
-  // A fixed address (e.g. a configured moderator) may already exist from an earlier local run.
-  const existing = !!fixedEmail && !r.ok() && /exist/i.test(await r.text());
-  if (!r.ok() && !existing) throw new Error(`sign-up failed: ${r.status()} ${await r.text()}`);
-  if (!existing) {
-    // Sign-up does not reveal whether an address exists, so a fixed address may get no new mail.
-    const link = await waitForLink(req, email).catch((e: Error) => {
-      if (!fixedEmail) throw e;
-      return null;
-    });
-    if (link) {
-      const v = await politely(() => req.get(link, { maxRedirects: 0 }));
-      if (v.status() >= 400)
-        throw new Error(`verification failed: ${v.status()} ${await v.text()}`);
-    }
-  }
-  const s = await politely(() =>
-    req.post('/api/auth/sign-in/email', {
-      data: { email, password },
-      headers: { origin: 'http://localhost:3000' },
-    }),
-  );
-  if (!s.ok()) throw new Error(`sign-in failed: ${s.status()} ${await s.text()}`);
+  if (!r.ok()) throw new Error('Google initiation failed: ' + r.status() + ' ' + (await r.text()));
+  const callback = googleCallback((await r.json()).url, { email, name });
+  const s = await politely(() => req.get(callback.pathname + callback.search, { maxRedirects: 0 }));
+  if (
+    s.status() !== 302 ||
+    new URL(s.headers().location ?? '/', ORIGIN).href !== ORIGIN + '/dashboard'
+  )
+    throw new Error(
+      'OAuth callback did not reach dashboard: ' + s.status() + ' ' + s.headers().location,
+    );
+  const session = await req.get('/api/auth/get-session');
+  if (!(await session.json())?.user?.id) throw new Error('No Google session cookie was issued');
   return { email };
 }
 
@@ -53,27 +43,6 @@ export async function politely(send: () => Promise<APIResponse>): Promise<APIRes
     const hint = Number(r.headers()['x-retry-after'] ?? r.headers()['retry-after'] ?? 5);
     await new Promise((res) => setTimeout(res, (Math.min(Math.max(hint, 1), 30) + 0.5) * 1000));
   }
-}
-
-async function waitForLink(req: APIRequestContext, email: string): Promise<string> {
-  for (let i = 0; i < 40; i++) {
-    const list = await (
-      await req.get(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`)
-    ).json();
-    const id = list.messages?.[0]?.ID;
-    if (id) {
-      const msg = await (await req.get(`${MAILPIT}/api/v1/message/${id}`)).json();
-      const m = String(msg.Text).match(/http:\/\/localhost:3000(\S+)/);
-      if (m) return m[1]!;
-    }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error('verification mail not received');
-}
-
-/** The verification link (path only) mailed to `email`, read from Mailpit. */
-export function verificationLink(req: APIRequestContext, email: string): Promise<string> {
-  return waitForLink(req, email);
 }
 
 /** Copy the Jaipur sample into a new trip owned by the context's signed-in user. */

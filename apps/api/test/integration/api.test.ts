@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MockLanguageModelV4 } from 'ai/test';
-import { as, startHarness, user, type Harness } from './harness';
+import { as, fixtureSignIn, startHarness, user, type Harness } from './harness';
 
 let h: Harness;
 beforeAll(async () => {
@@ -54,31 +54,141 @@ describe('identity and isolation (stage 4)', () => {
         (
           await h.app.inject({
             method: 'POST',
-            url: '/api/auth/sign-in/email',
+            url: '/api/auth/sign-in/social',
             remoteAddress: '10.9.9.2',
             headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
-            payload: { email: 'nobody@example.test', password: 'wrong-password-123' },
+            payload: { provider: 'not-google' },
           })
         ).statusCode,
       );
     expect(tries.filter((s) => s === 429).length).toBeGreaterThan(0);
   });
-  it('requires email verification before a session exists', async () => {
+  it('accepts Google sessions and does not expose legacy or anonymous sign-in endpoints', async () => {
+    const u = await user(h, 'OAuth owner');
+    expect((await as(h, u).get('/api/v1/me')).body.user).toMatchObject({
+      id: u.id,
+      email: u.email,
+      emailVerified: true,
+      isAnonymous: false,
+    });
+    const accounts = await h.db.account.findMany({ where: { userId: u.id } });
+    expect(accounts.map((a) => a.providerId)).toEqual(['google']);
+    expect(accounts[0]?.accessToken).not.toBe('fixture-oauth-access-token');
     const headers = { origin: 'http://localhost:3000', 'content-type': 'application/json' };
-    const email = `unverified-${Date.now()}@example.test`;
-    await h.app.inject({
-      method: 'POST',
-      url: '/api/auth/sign-up/email',
-      headers,
-      payload: { email, password: 'correct-horse-battery', name: 'U' },
+    for (const path of [
+      '/sign-up/email',
+      '/sign-in/email',
+      '/request-password-reset',
+      '/reset-password',
+      '/send-verification-email',
+      '/sign-in/anonymous',
+    ]) {
+      expect(
+        (
+          await h.app.inject({
+            method: 'POST',
+            url: '/api/auth' + path,
+            payload: {},
+            headers,
+          })
+        ).statusCode,
+      ).toBe(404);
+    }
+    expect((await h.app.inject({ method: 'GET', url: '/api/auth/verify-email' })).statusCode).toBe(
+      404,
+    );
+  });
+
+  it('retains the existing owner and trip when the verified Google email matches', async () => {
+    const email = 'legacy-owner@example.test';
+    const legacy = await h.db.user.create({
+      data: { id: 'verified-legacy-owner', email, emailVerified: true, name: 'Legacy owner' },
     });
-    const r = await h.app.inject({
+    const session = await fixtureSignIn(h, { email, name: 'Google owner', ip: '10.80.10.10' });
+    expect(session.id).toBe(legacy.id);
+    const owner = as(h, session);
+    const trip = await owner.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' });
+    expect(trip.status).toBe(201);
+    const again = await fixtureSignIn(h, { email, name: 'Google owner', ip: '10.80.10.11' });
+    expect(again.id).toBe(legacy.id);
+    expect((await as(h, again).get('/api/v1/trips/' + trip.body.tripId)).status).toBe(200);
+    expect(await h.db.account.count({ where: { userId: legacy.id, providerId: 'google' } })).toBe(
+      1,
+    );
+  });
+
+  it('returns to the sign-in page without a session when Google access is denied', async () => {
+    const origin = 'http://localhost:3000';
+    const start = await h.app.inject({
       method: 'POST',
-      url: '/api/auth/sign-in/email',
-      headers,
-      payload: { email, password: 'correct-horse-battery' },
+      url: '/api/auth/sign-in/social',
+      headers: { origin, 'content-type': 'application/json' },
+      payload: { provider: 'google', errorCallbackURL: '/sign-in', disableRedirect: true },
     });
-    expect(r.statusCode).toBe(403);
+    expect(start.statusCode).toBe(200);
+    const authorization = new URL(start.json().url);
+    const callback = new URL(authorization.searchParams.get('redirect_uri')!);
+    callback.searchParams.set('state', authorization.searchParams.get('state')!);
+    callback.searchParams.set('error', 'access_denied');
+    const xs = ([] as string[]).concat(start.headers['set-cookie'] ?? []);
+    const before = await h.db.session.count();
+    const result = await h.app.inject({
+      method: 'GET',
+      url: callback.pathname + callback.search,
+      headers: { cookie: xs.map((value) => value.split(';')[0]).join('; ') },
+    });
+    expect(result.statusCode).toBe(302);
+    const redirect = new URL(String(result.headers.location), origin);
+    expect(redirect.pathname).toBe('/sign-in');
+    expect(redirect.searchParams.get('error')).toBe('access_denied');
+    expect(await h.db.session.count()).toBe(before);
+  });
+
+  it('lets an invited guest join without email, and keeps the session out of other trips', async () => {
+    const host = as(h, await user(h, 'Guest host'));
+    const trip = (await host.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const other = (await host.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const invite = (
+      await host.post('/api/v1/trips/' + trip.tripId + '/invites', { role: 'editor' })
+    ).body;
+    const origin = 'http://localhost:3000';
+    const go = (token: string, name: string) =>
+      h.app.inject({
+        method: 'POST',
+        url: '/api/v1/invites/accept',
+        headers: { origin, 'content-type': 'application/json' },
+        payload: { token, name },
+      });
+    const guestsBefore = await h.db.user.count({ where: { isAnonymous: true } });
+    const invalid = await go('invalid-token-for-this-test', 'Visitor');
+    expect(invalid.statusCode).toBe(404);
+    expect(invalid.headers['set-cookie']).toBeUndefined();
+    expect(await h.db.user.count({ where: { isAnonymous: true } })).toBe(guestsBefore);
+    const accepted = await go(invite.token, 'Visitor');
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toMatchObject({ joined: true, tripId: trip.tripId });
+    const cookies = ([] as string[]).concat(accepted.headers['set-cookie'] ?? []);
+    expect(
+      cookies.some((value) => value.includes('session_token=') && /httponly/i.test(value)),
+    ).toBe(true);
+    const guest = as(h, { cookie: cookies.map((value) => value.split(';')[0]).join('; ') });
+    expect((await guest.get('/api/v1/me')).body.user).toMatchObject({
+      name: 'Visitor',
+      isAnonymous: true,
+      emailVerified: false,
+    });
+    expect((await guest.get('/api/v1/trips/' + trip.tripId)).body.me.role).toBe('editor');
+    expect((await guest.get('/api/v1/trips/' + other.tripId)).status).toBe(404);
+    expect(
+      (await guest.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).status,
+    ).toBe(403);
+    expect(
+      (await guest.post('/api/v1/trips/' + trip.tripId + '/invites', { role: 'editor' })).status,
+    ).toBe(403);
+    const consumed = await go(invite.token, 'Another guest');
+    expect(consumed.statusCode).toBe(410);
+    expect(consumed.headers['set-cookie']).toBeUndefined();
+    expect(await h.db.user.count({ where: { isAnonymous: true } })).toBe(guestsBefore + 1);
   });
 
   it('claims a guest draft exactly once', async () => {

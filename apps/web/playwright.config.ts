@@ -1,6 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { FIXTURE_CLIENT_ID, FIXTURE_CLIENT_SECRET } from '../api/test/google-oauth-fixture.mjs';
 
-const reuse = !process.env.CI;
+// Never reuse an API/server without the controlled OAuth test provider.
+const preload = pathToFileURL(
+  fileURLToPath(new URL('../api/test/preload-google-oauth.mjs', import.meta.url)),
+).href;
 // E2E_BASE_URL points the suite at servers that are already running (e.g. a second checkout on other
 // ports); the web servers below are then not started. Unset, the suite starts and uses :3000/:4000.
 const external = process.env.E2E_BASE_URL;
@@ -64,8 +69,13 @@ export default defineConfig({
           env: {
             ...(process.env as Record<string, string>),
             MODERATOR_EMAILS: 'moderator@e2e.example.test',
+            GOOGLE_CLIENT_ID: FIXTURE_CLIENT_ID,
+            GOOGLE_CLIENT_SECRET: FIXTURE_CLIENT_SECRET,
+            NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload]
+              .filter(Boolean)
+              .join(' '),
           },
-          reuseExistingServer: reuse,
+          reuseExistingServer: false,
           timeout: 120_000,
           cwd: '../..',
         },
@@ -84,7 +94,7 @@ export default defineConfig({
         {
           command: 'pnpm --filter @roamtwice/web start',
           url: 'http://localhost:3000',
-          reuseExistingServer: reuse,
+          reuseExistingServer: false,
           timeout: 180_000,
           cwd: '../..',
         },

@@ -23,7 +23,7 @@
     "test:integration": {
       "dependsOn": ["generate"],
       "cache": false,
-      "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL", "REDIS_URL", "S3_*", "SMTP_*"]
+      "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL", "REDIS_URL", "S3_*"]
     },
     "dev": {
       "dependsOn": ["generate"],

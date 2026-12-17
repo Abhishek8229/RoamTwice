@@ -7,4 +7,3 @@ certificate_arn = "arn:aws:acm:ap-south-1:123456789012:certificate/00000000-0000
 alarm_email        = "ops@example.com"
 monthly_budget_usd = 250
 image_tag          = "0000000000000000000000000000000000000000"
-mail_from          = "RoamTwice <no-reply@example.com>"

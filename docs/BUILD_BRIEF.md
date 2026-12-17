@@ -10,6 +10,11 @@ Master build brief for Claude Code · Product, engineering and release criteria
 
 ## 1. Start here
 
+**Current scope:** Trip owners use Google OAuth for new and returning accounts; email/password,
+verification mail and account-recovery mail are out of scope. Invited guests enter a display name
+and use the link or QR code without signing in. Booking images and scanned PDFs are manual-entry
+attachments. Extract only a text-based PDF's text layer and preserve supported link imports.
+
 Claude, take responsibility for delivering this product from the repository's current state. Read this entire document and the repository instructions before editing. When given this brief as the build instruction in an authorized development environment, begin work immediately. Continue through all stages. A plan, scaffold, design preview or happy-path demo is an intermediate result.
 
 RoamTwice answers “If we actually took this trip, what would happen?” A group should see where each person goes, when their paths meet, what each person pays and which commitments are at risk. Let them change one assumption, watch its consequences and choose the trade-offs. Keep the same trip useful during travel and afterward.
@@ -103,8 +108,8 @@ Create and maintain these twelve documents in the repository. Use `docs/` except
 - Pin a supported Node.js LTS, pnpm, Python and package versions after verifying compatibility. Document macOS, Windows with WSL2 or native alternatives, and Linux prerequisites. Include Docker Compose, browser dependencies and any native media or graphics requirements.
 - Use a pnpm workspace and Turborepo by default. Configure strict TypeScript, formatting, linting, environment validation, tests, production builds, local development scripts and graceful shutdown. Keep cross-platform scripts where practical. Use a locked Python environment for the optimizer.
 - Supply a sanitized `.env.example` with descriptions, local defaults, secret generation instructions, server-only versus browser-safe variables and feature requirements. Cover URLs, ports, database, Redis, auth, storage, email, maps, geocoding, routing, weather, AI, rendering and tracing. Ignore all actual secrets and private local data.
-- Compose PostgreSQL with required extensions, Redis, a local S3-compatible object store and a local mail catcher. Add health checks, named volumes, safe startup order, minimal privileges and clear port overrides. Provide documented profiles for heavier dependencies such as regional routing and media rendering.
-- Provide an easy local path with sample data, real persistence, authentication through the local mail service, working collaboration, simulation, repair and stress testing. Include a local map and route dataset with redistribution rights. Offer a documented live-provider path and clearly distinguish its credential requirements. Never secretly fall back to synthetic results for a real trip.
+- Compose PostgreSQL with required extensions, Redis, a local S3-compatible object store. Add health checks, named volumes, safe startup order, minimal privileges and clear port overrides. Provide documented profiles for heavier dependencies such as regional routing and media rendering.
+- Provide an easy local path with sample data, real persistence, owner authentication through Google OAuth (test fixture in CI), working collaboration, simulation, repair and stress testing. Include a local map and route dataset with redistribution rights. Offer a documented live-provider path and clearly distinguish its credential requirements. Never secretly fall back to synthetic results for a real trip.
 - Define one verified command sequence for a new clone. Cover installation, configuration, starting dependencies, schema migration, repeatable seeds, running web/API/workers, opening the app, tests, building, stopping and troubleshooting. Isolate test databases. Guard any local reset by environment and explicit scope.
 - Expose root tasks equivalent to `pnpm dev`, `pnpm db:migrate`, `pnpm db:seed`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm build` and `pnpm verify`. Make documented commands match the repository. Supply a doctor command that identifies missing prerequisites without printing secret values.
 - Establish CI immediately. On PR and push, use frozen dependencies, format and type checks, tests, migrations against a clean database, build, secret scanning and a browser smoke journey. Expand coverage with each stage. Use isolated test credentials and deterministic fixtures. Expensive live contract checks require explicit configuration.
@@ -470,7 +475,7 @@ Sample trips also carry a persistent trip-level sample label. A scenario never u
 | Weather | Open-Meteo or another suitable source under applicable terms. Check the actual forecast horizon for each request. | Outside coverage, use labeled seasonal context, explicit assumptions or unknown. Separate simulated rain from a forecast. |
 | Places from Google | Use only through a separately compliant integration if selected. Check the applicable agreement and map display rules before implementation. | Use compatible places data on MapLibre. Keep restricted Google content out of MapLibre layers, derived shared catalogs, offline caches, embeddings and exports unless expressly permitted. |
 | Social content, bookings and media | Supported provider APIs, permitted previews, private uploads or user-submitted text. | Respect authorization, copyright and source privacy. For unsupported links ask for a caption or manual details. Never bypass access controls. |
-| Email and notifications | Local mail capture for development, configured transactional provider for real delivery, optional opt-in web push. | Keep a visible in-app inbox, calendar export and retry status. Avoid duplicate sends. |
+| Notifications | In-app notices and calendar alerts; optional opt-in web push. | Keep a visible in-app inbox, calendar export and retry status. Avoid duplicate sends. |
 
 Build typed provider adapters. Support disabled, local/fixture and configured live modes with explicit UI states. Include timeouts, rate limits, cache scope, field-level provenance, cost ceilings, retry policy, attribution and provider contract tests. Test invalid credentials, expired offers, no route, malformed output, quota exhaustion and timeouts. Distinguish tested live behavior from recorded contract behavior in the release ledger.
 
@@ -565,7 +570,7 @@ Build the actual globe, camera interaction, destination exploration, prompt inta
 
 ### Stage 4 · Identity, private profiles and dashboard
 
-Implement registration and verification, sessions, recovery, sign-out, traveler preferences, ownership rules, trip list and guest-to-account transfer. Add real local email verification, privacy controls and data management.
+Implement Google sign-in for owners, sessions, sign-out, traveler preferences, ownership rules, trip list and draft claiming. Invited travelers must be able to join by link or QR without creating an account. Add privacy controls and data management.
 
 **Exit** — A new user can claim a draft once, resume it across sessions, manage preferences, delete applicable data and sign out. A second user cannot access private data. Cover F08 basics.
 

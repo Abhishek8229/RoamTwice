@@ -34,17 +34,19 @@ Backend-only work is never counted as a completed end-to-end feature.
 
 1 ✅ · 2 ✅ (mobile journeys tested) · 3 ✅ · 4 ✅ · 5 ✅ (sample corridors; no live provider) · 6 ✅ · 7 ✅ measured (mobile LCP target missed) · 8 ✅ · 9 ✅ · 10 ✅ model-free + optional AI · 11 ✅ · 12 ✅ · 13 ✅ · 14 ✅ · 15 ✅ · 16 ✅ · 17 prepared (images, Terraform, CI validation, gated deploy, runbooks, cost worksheet, restore rehearsal); owner actions pending; final review passes in progress.
 
+- Identity: Google-only owner sign-in; invited guests use a link or QR without an account. CI uses a test-only OAuth fixture. Live Google verification requires owner-supplied credentials.
+
 ## Release readiness (stage 17)
 
-| Item                            | Evidence                                                                              | Status                                |
-| ------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
-| Production images               | `Dockerfile` (api, worker, web, migrate), optimizer image; CI `images`                | verified                              |
-| Image smoke                     | `scripts/smoke-images.sh` in CI; health, rewrite, non-root, SIGTERM                   | verified                              |
-| IaC                             | `infra/terraform` (ap-south-1), `terraform validate` in CI                            | verified offline                      |
-| Deploy workflow                 | `.github/workflows/deploy.yml` (manual, `DEPLOY_ENABLED`, environment approval, OIDC) | prepared, never run                   |
-| Cost worksheet                  | `pnpm cost:worksheet` (idle ≈ $189/month, light ≈ $244, larger ≈ $971)                | done (estimate)                       |
-| Backup/restore rehearsal        | `pnpm rehearse:restore`                                                               | verified locally; AWS pending (owner) |
-| `terraform plan`, SES, ACM, DNS | need the owner's account and domain                                                   | pending (owner)                       |
+| Item                                     | Evidence                                                                              | Status                                |
+| ---------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
+| Production images                        | `Dockerfile` (api, worker, web, migrate), optimizer image; CI `images`                | verified                              |
+| Image smoke                              | `scripts/smoke-images.sh` in CI; health, rewrite, non-root, SIGTERM                   | verified                              |
+| IaC                                      | `infra/terraform` (ap-south-1), `terraform validate` in CI                            | verified offline                      |
+| Deploy workflow                          | `.github/workflows/deploy.yml` (manual, `DEPLOY_ENABLED`, environment approval, OIDC) | prepared, never run                   |
+| Cost worksheet                           | `pnpm cost:worksheet` (idle ≈ $189/month, light ≈ $244, larger ≈ $971)                | done (estimate)                       |
+| Backup/restore rehearsal                 | `pnpm rehearse:restore`                                                               | verified locally; AWS pending (owner) |
+| `terraform plan`, Google OAuth, ACM, DNS | need the owner's account and domain                                                   | pending (owner)                       |
 
 ## Resilience and security evidence
 

@@ -3,7 +3,13 @@ import { errors, ForkSchema, PublishSchema, ReportSchema } from '@roamtwice/cont
 import type { Prisma } from '@roamtwice/db';
 import { evaluate, type PlanDocument } from '@roamtwice/domain';
 import { randomToken } from '../lib/crypto';
-import { currentUser, requireUser, type AppDeps, accountLimit } from '../context';
+import {
+  requireOwnerAccount,
+  currentUser,
+  requireUser,
+  type AppDeps,
+  accountLimit,
+} from '../context';
 import { requireMember } from '../lib/access';
 import { parse } from '../lib/http';
 import { sanitizeForPublic } from '../services/privacy';
@@ -233,7 +239,7 @@ export function communityRoutes(app: FastifyInstance, deps: AppDeps, _kick: () =
     '/api/v1/public/plans/:slug/fork',
     { config: { rateLimit: accountLimit(deps, 10, '1 hour') } },
     async (req, reply) => {
-      const user = await requireUser(deps, req);
+      const user = await requireOwnerAccount(deps, req);
       const { slug } = req.params as { slug: string };
       const pub = await db.publication.findFirst({ where: { slug, ...live() } });
       if (!pub) throw errors.gone('This shared plan is no longer available');

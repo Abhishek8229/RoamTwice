@@ -7,7 +7,12 @@ import { createDb, type Db } from '@roamtwice/db';
 import { createAuth } from '../../src/auth';
 import { loadEnv } from '../../src/env';
 import { makeCipher } from '../../src/lib/crypto';
-import type { Mailer } from '../../src/lib/mail';
+import {
+  FIXTURE_CLIENT_ID,
+  FIXTURE_CLIENT_SECRET,
+  googleCallback,
+  installGoogleFixture,
+} from '../google-oauth-fixture.mjs';
 import { createStorage } from '../../src/lib/storage';
 import { buildServer } from '../../src/server';
 import { createDispatcher } from '../../src/services/outbox';
@@ -20,7 +25,6 @@ config({ path: resolve(import.meta.dirname, '../../../../.env'), quiet: true });
 export interface Harness {
   app: FastifyInstance;
   db: Db;
-  mails: { to: string; subject: string; text: string }[];
   close: () => Promise<void>;
   drain: () => Promise<void>;
   /** Swap the optional intake model (null = not configured). */
@@ -65,11 +69,14 @@ const TABLES = [
 ];
 
 export async function startHarness(): Promise<Harness> {
+  const stopGoogleFixture = installGoogleFixture();
   const url = process.env.TEST_DATABASE_URL!;
   const env = loadEnv({
     ...process.env,
     NODE_ENV: 'test',
     DATABASE_URL: url,
+    GOOGLE_CLIENT_ID: FIXTURE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: FIXTURE_CLIENT_SECRET,
     REDIS_URL: `${process.env.REDIS_URL ?? 'redis://localhost:26379'}/2`,
     LOG_LEVEL: 'warn',
   });
@@ -85,10 +92,6 @@ export async function startHarness(): Promise<Harness> {
     ops: new Queue('ops-test', { connection }),
     render: new Queue('render-test', { connection }),
   };
-  const mails: Harness['mails'] = [];
-  const mailer: Mailer = {
-    send: async (to, subject, text) => void mails.push({ to, subject, text }),
-  };
   const dispatcher = createDispatcher(db, pub, console);
   let ai: AiModel | null = null;
   let optimizer: Optimizer | null = null;
@@ -103,9 +106,8 @@ export async function startHarness(): Promise<Harness> {
       env,
       db,
       redis,
-      auth: createAuth(env, db, mailer),
+      auth: createAuth(env, db),
       cipher: makeCipher(env.APP_ENCRYPTION_KEY),
-      mailer,
       queues,
       hub: createHub(db, sub, pub, log),
       storage: createStorage(env),
@@ -117,7 +119,6 @@ export async function startHarness(): Promise<Harness> {
   return {
     app,
     db,
-    mails,
     recheckSockets: () => deps.hub.recheckAll(),
     drain: () => dispatcher.drain(),
     setAi: (next) => {
@@ -127,6 +128,7 @@ export async function startHarness(): Promise<Harness> {
       optimizer = next;
     },
     close: async () => {
+      stopGoogleFixture();
       await app.close();
       await Promise.allSettled([
         ...Object.values(queues).map((q) => q.obliterate({ force: true }).then(() => q.close())),
@@ -141,43 +143,63 @@ export async function startHarness(): Promise<Harness> {
 
 let nextIp = 0;
 
-/**
- * A signed-in test user. Registers, follows the emailed verification link and signs in. Each user
- * gets its own client address, as real travelers would, so per-IP auth rate limits stay enforced.
- */
-export async function user(
+/** Real OAuth state/callback/session flow against a test-only Google token endpoint. */
+export async function fixtureSignIn(
   h: Harness,
-  name: string,
-): Promise<{ cookie: string; email: string; id: string; ip: string }> {
+  details: { name: string; email: string; ip: string },
+) {
+  const origin = 'http://localhost:3000';
+  const start = await h.app.inject({
+    method: 'POST',
+    url: '/api/auth/sign-in/social',
+    headers: { origin, 'content-type': 'application/json' },
+    payload: { provider: 'google', callbackURL: '/dashboard', disableRedirect: true },
+    remoteAddress: details.ip,
+  });
+  if (start.statusCode !== 200)
+    throw new Error('Google initiation failed: ' + start.statusCode + ' ' + start.body);
+  const callback = googleCallback(start.json().url, details);
+  const result = await h.app.inject({
+    method: 'GET',
+    url: callback.pathname + callback.search,
+    headers: { cookie: cookiesOf(start.headers['set-cookie']) },
+    remoteAddress: details.ip,
+  });
+  if (
+    result.statusCode !== 302 ||
+    new URL(result.headers.location ?? '/', origin).href !== origin + '/dashboard'
+  )
+    throw new Error(
+      'OAuth callback did not reach dashboard: ' +
+        result.statusCode +
+        ' ' +
+        result.headers.location,
+    );
+  const cookie = cookiesOf(result.headers['set-cookie']);
+  const check = await h.app.inject({
+    method: 'GET',
+    url: '/api/auth/get-session',
+    headers: { cookie },
+    remoteAddress: details.ip,
+  });
+  const id = (check.json() as { user?: { id: string } } | null)?.user?.id;
+  if (!id) throw new Error('No Google session cookie was issued: ' + check.statusCode);
+  return { cookie, id, email: details.email, ip: details.ip };
+}
+
+function cookiesOf(input: string | string[] | undefined) {
+  return ([] as string[])
+    .concat(input ?? [])
+    .map((c) => c.split(';')[0])
+    .join('; ');
+}
+
+export function user(h: Harness, name: string) {
   const n = ++nextIp;
-  const ip = `10.77.${(n >> 8) & 255}.${n & 255}`;
-  const email = `${name.toLowerCase().replace(/\W/g, '')}-${Date.now()}@example.test`;
-  const password = 'correct-horse-battery-staple';
-  const headers = { origin: 'http://localhost:3000', 'content-type': 'application/json' };
-  const up = await h.app.inject({
-    method: 'POST',
-    url: '/api/auth/sign-up/email',
-    headers,
-    payload: { email, password, name },
-    remoteAddress: ip,
-  });
-  if (up.statusCode !== 200) throw new Error(`sign-up failed ${up.statusCode} ${up.body}`);
-  const mail = h.mails.filter((m) => m.to === email).at(-1);
-  const link = mail?.text.match(/http:\/\/localhost:3000(\S+)/)?.[1];
-  if (!link) throw new Error('verification mail missing');
-  const v = await h.app.inject({ method: 'GET', url: link, remoteAddress: ip });
-  if (v.statusCode >= 400) throw new Error(`verify failed ${v.statusCode}`);
-  const inRes = await h.app.inject({
-    method: 'POST',
-    url: '/api/auth/sign-in/email',
-    headers,
-    payload: { email, password },
-    remoteAddress: ip,
-  });
-  if (inRes.statusCode !== 200) throw new Error(`sign-in failed ${inRes.statusCode} ${inRes.body}`);
-  const cookies = ([] as string[]).concat(inRes.headers['set-cookie'] ?? []);
-  const cookie = cookies.map((c) => c.split(';')[0]).join('; ');
-  return { cookie, email, ip, id: JSON.parse(inRes.body).user.id };
+  const ip = '10.77.' + ((n >> 8) & 255) + '.' + (n & 255);
+  const email =
+    name.toLowerCase().replace(/\W/g, '') + '-' + Date.now() + '-' + n + '@example.test';
+  return fixtureSignIn(h, { email, ip, name });
 }
 
 export function as(h: Harness, u: { cookie: string; ip?: string } | null) {
@@ -235,24 +257,9 @@ export function testEnv() {
   });
 }
 
-/** Sign an existing, verified test user in again, returning a second independent session cookie. */
-export async function signIn(
-  h: Harness,
-  u: { email: string; ip: string },
-  password = 'correct-horse-battery-staple',
-): Promise<string> {
-  const r = await h.app.inject({
-    method: 'POST',
-    url: '/api/auth/sign-in/email',
-    headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
-    payload: { email: u.email, password },
-    remoteAddress: u.ip,
-  });
-  if (r.statusCode !== 200) throw new Error(`sign-in failed ${r.statusCode} ${r.body}`);
-  return ([] as string[])
-    .concat(r.headers['set-cookie'] ?? [])
-    .map((c) => c.split(';')[0])
-    .join('; ');
+/** Sign the same Google identity in again and return another independent session. */
+export async function signIn(h: Harness, u: { email: string; ip: string }): Promise<string> {
+  return (await fixtureSignIn(h, { ...u, name: 'Returning traveler' })).cookie;
 }
 
 /** Poll until `check` returns a truthy value or the timeout passes. */

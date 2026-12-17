@@ -143,11 +143,6 @@ variable "create_github_oidc_provider" {
   default     = true
 }
 
-variable "mail_from" {
-  description = "Verified SES sender, e.g. \"RoamTwice <no-reply@example.com>\"."
-  type        = string
-  default     = ""
-}
 
 variable "moderator_emails" {
   description = "Comma-separated emails allowed to review reports at /moderation."

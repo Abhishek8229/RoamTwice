@@ -13,7 +13,15 @@ import {
 import type { Prisma } from '@roamtwice/db';
 import type { PlanDocument } from '@roamtwice/domain';
 import { randomUUID } from 'node:crypto';
-import { idempotencyKey, requireUser, type AppDeps, accountLimit } from '../context';
+import { fromNodeHeaders } from 'better-auth/node';
+import {
+  idempotencyKey,
+  currentUser,
+  requireOwnerAccount,
+  requireUser,
+  type AppDeps,
+  accountLimit,
+} from '../context';
 import { atLeast, requireMember } from '../lib/access';
 import { randomToken, sha256 } from '../lib/crypto';
 import { parse } from '../lib/http';
@@ -32,7 +40,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   const { db } = deps;
 
   app.post('/api/v1/trips', async (req, reply) => {
-    const user = await requireUser(deps, req);
+    const user = await requireOwnerAccount(deps, req);
     const body = parse(CreateTripSchema, req.body);
     const out = await withIdempotency(
       db,
@@ -212,7 +220,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   });
 
   app.post('/api/v1/trips/:tripId/duplicate', async (req, reply) => {
-    const user = await requireUser(deps, req);
+    const user = await requireOwnerAccount(deps, req);
     const { tripId } = req.params as { tripId: string };
     const m = await requireMember(db, tripId, user.id);
     const trip = await db.trip.findUniqueOrThrow({ where: { id: tripId } });
@@ -254,7 +262,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   );
 
   app.post('/api/v1/guest-drafts/:draftId/claim', async (req, reply) => {
-    const user = await requireUser(deps, req);
+    const user = await requireOwnerAccount(deps, req);
     const { draftId } = req.params as { draftId: string };
     const { claimToken } = parse(ClaimDraftSchema, req.body);
     if (!/^[0-9a-f-]{36}$/i.test(draftId)) throw errors.notFound();
@@ -305,7 +313,7 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
     '/api/v1/trips/:tripId/invites',
     { config: { rateLimit: accountLimit(deps, 30, '1 hour') } },
     async (req, reply) => {
-      const user = await requireUser(deps, req);
+      const user = await requireOwnerAccount(deps, req);
       const { tripId } = req.params as { tripId: string };
       await requireMember(db, tripId, user.id, 'organizer');
       const body = parse(InviteCreateSchema, req.body ?? {});
@@ -369,47 +377,85 @@ export function tripRoutes(app: FastifyInstance, deps: AppDeps, kick: () => void
   app.post(
     '/api/v1/invites/accept',
     { config: { rateLimit: accountLimit(deps, 20, '10 minutes') } },
-    async (req) => {
-      const user = await requireUser(deps, req);
+    async (req, reply) => {
       const body = parse(InviteAcceptSchema, req.body);
-      const result = await db.$transaction(async (tx) => {
-        const rows = await tx.$queryRaw<
-          {
-            id: string;
-            tripId: string;
-            role: string;
-            uses: number;
-            maxUses: number;
-            expiresAt: Date;
-            revokedAt: Date | null;
-          }[]
-        >`
-        SELECT id, "tripId", role::text, uses, "maxUses", "expiresAt", "revokedAt" FROM invite WHERE "tokenHash" = ${sha256(body.token)} FOR UPDATE`;
-        const inv = rows[0];
-        if (!inv) throw errors.notFound('Invitation not found');
-        const existing = await tx.tripMember.findUnique({
-          where: { tripId_userId: { tripId: inv.tripId, userId: user.id } },
+      const tokenHash = sha256(body.token);
+      const existingUser = await currentUser(deps, req);
+      let guest: { id: string; name: string; cookies: string[] } | undefined;
+      if (!existingUser) {
+        if (req.headers.origin !== deps.env.NEXT_PUBLIC_APP_URL)
+          throw errors.forbidden('Invitation must be accepted from RoamTwice');
+        const name = body.name?.trim();
+        if (!name) throw errors.badRequest('Enter a display name to join as a guest');
+        const invite = await db.invite.findUnique({
+          where: { tokenHash },
+          include: { trip: { select: { deletedAt: true } } },
         });
-        if (existing && !existing.removedAt)
-          return { tripId: inv.tripId, joined: false, travelerId: existing.travelerId };
-        if (inv.revokedAt || inv.expiresAt < new Date() || inv.uses >= inv.maxUses)
+        if (!invite || invite.trip.deletedAt) throw errors.notFound('Invitation not found');
+        if (invite.revokedAt || invite.expiresAt <= new Date() || invite.uses >= invite.maxUses)
           throw errors.gone('This invitation has expired or was revoked');
-        await tx.invite.update({ where: { id: inv.id }, data: { uses: { increment: 1 } } });
-        const travelerId = existing?.travelerId ?? `t-${randomUUID().slice(0, 8)}`;
-        if (existing)
-          await tx.tripMember.update({
-            where: { id: existing.id },
-            data: { removedAt: null, role: inv.role as 'editor', attendance: 'pending' },
+        // Guests are issued a session internally, and do not receive a cookie unless the
+        // invite is still valid under lock when the membership is written.
+        const headers = fromNodeHeaders(req.headers);
+        headers.set('x-forwarded-for', req.ip);
+        const authResponse = await deps.auth.api.signInAnonymous({ headers, asResponse: true });
+        if (!authResponse.ok) throw errors.unauthenticated();
+        const data = (await authResponse.json()) as { user: { id: string } };
+        guest = { id: data.user.id, name, cookies: authResponse.headers.getSetCookie() };
+        if (!guest.cookies.length) {
+          await db.user.deleteMany({ where: { id: guest.id, isAnonymous: true } });
+          throw new Error('No session cookie was issued to the invited guest');
+        }
+      }
+      const user = existingUser ?? guest!;
+      const result = await db
+        .$transaction(async (tx) => {
+          const rows = await tx.$queryRaw<
+            {
+              id: string;
+              tripId: string;
+              role: string;
+              uses: number;
+              maxUses: number;
+              expiresAt: Date;
+              revokedAt: Date | null;
+            }[]
+          >`
+        SELECT i.id, i."tripId", i.role::text, i.uses, i."maxUses", i."expiresAt", i."revokedAt"
+        FROM invite i JOIN trip t ON t.id = i."tripId"
+        WHERE i."tokenHash" = ${tokenHash} AND t."deletedAt" IS NULL FOR UPDATE OF i`;
+          const inv = rows[0];
+          if (!inv) throw errors.notFound('Invitation not found');
+          const existing = await tx.tripMember.findUnique({
+            where: { tripId_userId: { tripId: inv.tripId, userId: user.id } },
           });
-        else
-          await tx.tripMember.create({
-            data: { tripId: inv.tripId, userId: user.id, role: inv.role as 'editor', travelerId },
+          if (existing && !existing.removedAt)
+            return { tripId: inv.tripId, joined: false, travelerId: existing.travelerId };
+          if (inv.revokedAt || inv.expiresAt <= new Date() || inv.uses >= inv.maxUses)
+            throw errors.gone('This invitation has expired or was revoked');
+          if (guest) await tx.user.update({ where: { id: guest.id }, data: { name: guest.name } });
+          await tx.invite.update({ where: { id: inv.id }, data: { uses: { increment: 1 } } });
+          const travelerId = existing?.travelerId ?? `t-${randomUUID().slice(0, 8)}`;
+          if (existing)
+            await tx.tripMember.update({
+              where: { id: existing.id },
+              data: { removedAt: null, role: inv.role as 'editor', attendance: 'pending' },
+            });
+          else
+            await tx.tripMember.create({
+              data: { tripId: inv.tripId, userId: user.id, role: inv.role as 'editor', travelerId },
+            });
+          await tx.auditEvent.create({
+            data: { actorId: user.id, tripId: inv.tripId, action: 'invite.accept', target: inv.id },
           });
-        await tx.auditEvent.create({
-          data: { actorId: user.id, tripId: inv.tripId, action: 'invite.accept', target: inv.id },
+          return { tripId: inv.tripId, joined: true, travelerId };
+        })
+        .catch(async (error: unknown) => {
+          // A concurrent request may use or revoke the invite before the transaction starts.
+          if (guest) await db.user.deleteMany({ where: { id: guest.id, isAnonymous: true } });
+          throw error;
         });
-        return { tripId: inv.tripId, joined: true, travelerId };
-      });
+      if (guest) reply.header('set-cookie', guest.cookies);
       if (result.joined) {
         // Add the new member as a traveler in the main plan (a normal, attributable revision).
         const trip = await db.trip.findUniqueOrThrow({ where: { id: result.tripId } });

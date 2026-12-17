@@ -52,8 +52,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
   policy = data.aws_iam_policy_document.execution_secrets.json
 }
 
-# API task role: private object access and SES sending (SMTP credentials are separate IAM user keys
-# the owner creates for SES; see docs/AWS_DEPLOYMENT.md).
+# API task role: private object access.
 resource "aws_iam_role" "api" {
   name               = "${local.name}-api-task"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json

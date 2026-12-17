@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { verificationLink } from './helpers';
+import { googleCallback } from '../../api/test/google-oauth-fixture.mjs';
 
 /**
  * Cross-browser smoke (Chromium, Firefox, WebKit): the landing page, the guest simulator with one
@@ -49,34 +49,27 @@ test('guest what-if: a late start changes the plan', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test('sign up, verify by email and land on the dashboard', async ({ page, browserName }) => {
+test('continues with Google on desktop browsers and lands on the dashboard', async ({
+  page,
+  browserName,
+}) => {
   test.setTimeout(180_000);
-  const email = `xb-${browserName}-${Date.now()}-${Math.floor(Math.random() * 1e4)}@example.test`;
-  await page.goto('/sign-up');
-  await page.getByLabel('Your name').fill(`Cross ${browserName}`);
-  await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill('correct-horse-battery-staple');
-  // Auth is rate limited per IP and every test shares 127.0.0.1: wait out a limit and resubmit.
-  const sent = page.getByRole('heading', { name: 'Check your email' });
-  const limited = page.getByRole('alert').filter({ hasText: /too many|rate/i });
-  for (let i = 0; ; i++) {
-    await page.getByRole('button', { name: 'Create account' }).click();
-    await expect(sent.or(limited)).toBeVisible();
-    if (await sent.isVisible()) break;
-    expect(i, 'still rate limited after several minutes').toBeLessThan(6);
-    await page.waitForTimeout(15_000);
-  }
-  await expect(sent).toBeVisible();
-
-  const link = await verificationLink(page.request, email);
-  // The verification link is an auth endpoint too; wait out a rate limit like `politely` does.
-  for (let i = 0; ; i++) {
-    const res = await page.goto(link);
-    if (res?.status() !== 429) break;
-    expect(i, 'verification still rate limited').toBeLessThan(6);
-    const hint = Number(res.headers()['x-retry-after'] ?? res.headers()['retry-after'] ?? 10);
-    await page.waitForTimeout((Math.min(Math.max(hint, 1), 30) + 0.5) * 1000);
-  }
+  const email = 'xb-' + browserName + '-' + Date.now() + '@example.test';
+  await page.route('https://accounts.google.com/**', async (route) => {
+    const callback = googleCallback(route.request().url(), { name: 'Cross ' + browserName, email });
+    // WebKit cannot fulfill an intercepted navigation with a 302. The mock provider
+    // makes an equivalent top-level navigation so the real callback still receives its cookies.
+    await route.fulfill({
+      contentType: 'text/html',
+      body:
+        '<!doctype html><script>location.replace(' +
+        JSON.stringify(callback.toString()) +
+        ')</script>',
+    });
+  });
+  await page.goto('/sign-in');
+  await expect(page.getByLabel('Password')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
   await expect(page).toHaveURL(/\/dashboard/);
   await expect(page.getByRole('heading', { name: 'Your trips' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'New trip' })).toBeVisible();
