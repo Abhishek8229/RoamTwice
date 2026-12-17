@@ -387,6 +387,45 @@ function makePdf(lines: string[]): Buffer {
 }
 
 describe('booking imports (F01)', () => {
+  it('stores a booking photo privately and leaves its fields for manual entry', async () => {
+    const u = await user(h, 'Photo booking');
+    const api = as(h, u);
+    const t = (await api.post('/api/v1/trips', { source: 'sample', sampleId: 'jaipur' })).body;
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWZkAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const intent = await api.post('/api/v1/trips/' + t.tripId + '/uploads/intent', {
+      mime: 'image/png',
+      bytes: png.length,
+      purpose: 'booking',
+    });
+    expect(intent.status).toBe(201);
+    const path = '/api/v1/uploads/' + intent.body.uploadId;
+    const uploaded = await h.app.inject({
+      method: 'PUT',
+      url: path + '/content',
+      headers: { cookie: u.cookie, 'content-type': 'image/png' },
+      remoteAddress: u.ip,
+      payload: png,
+    });
+    expect(uploaded.statusCode).toBe(200);
+    const confirmed = await api.post(path + '/confirm', {});
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body).toMatchObject({
+      status: 'ready',
+      extracted: {
+        fields: [],
+        note: 'Text is not read from photos. Enter the details from the image below.',
+        duplicateOf: null,
+      },
+    });
+    expect(confirmed.body.extracted).not.toHaveProperty('source');
+    const stored = await h.db.upload.findUniqueOrThrow({ where: { id: intent.body.uploadId } });
+    expect(stored).toMatchObject({ ownerId: u.id, purpose: 'booking', bytes: png.length });
+    expect((await as(h, null).post(path + '/confirm', {})).status).toBe(401);
+  });
+
   it('reads a PDF confirmation in an isolated worker and proposes fields to confirm', async () => {
     const u = await user(h, 'Pdf');
     const api = as(h, u);
