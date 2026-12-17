@@ -45,7 +45,9 @@ test('guest screens have no serious accessibility violations', async ({ page }) 
   await scan(page, '/discover');
 
   await page.goto('/sign-in');
-  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in to RoamTwice' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
+  await expect(page.locator('input[type=password]')).toHaveCount(0);
   await scan(page, '/sign-in');
 });
 
